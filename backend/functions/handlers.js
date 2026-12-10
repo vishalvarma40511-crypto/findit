@@ -98,12 +98,18 @@ async function verifyIdToken(idToken) {
   return verifyFirebaseJwt(idToken, projectId);
 }
 
+function isVerifiedAuth(auth) {
+  if (!auth?.token) return false;
+  if (auth.token.email_verified === true) return true;
+  return typeof auth.token.phone_number === "string" && auth.token.phone_number.trim().length > 0;
+}
+
 function requireUser(auth) {
   if (!auth) {
     throw new HttpsError("unauthenticated", "Sign in to continue.");
   }
-  if (auth.token.email_verified !== true) {
-    throw new HttpsError("permission-denied", "Verify your email address before using CampusFind.");
+  if (!isVerifiedAuth(auth)) {
+    throw new HttpsError("permission-denied", "Verify your email address or phone number before using CampusFind.");
   }
   return auth;
 }
@@ -551,7 +557,7 @@ async function getWorkspace({ auth: rawAuth }) {
       itemId: claim.itemId,
       lostReportId: claim.lostReportId,
       claimant: detail.claimant || (isClaimant ? auth.token.name || "You" : "Campus member"),
-      email: detail.email || (isClaimant ? auth.token.email || "" : ""),
+      email: detail.email || (isClaimant ? auth.token.email || auth.token.phone_number || "" : ""),
       answer: coordinator ? detail.answer || "" : "",
       status: claim.status,
       handoverCode: (isClaimant || coordinator) && claim.status === "approved" ? detail.handoverCode : undefined,
@@ -710,7 +716,12 @@ async function createClaim({ auth: rawAuth, data }) {
   const lostReportId = text(data?.lostReportId, "Lost report", 140);
   const answer = text(data?.answer, "Ownership detail", 240);
   const claimant = text(data?.claimant, "Name", 100);
-  const email = text(auth.token.email, "Verified email", 160);
+  const email =
+    typeof auth.token.email === "string" && auth.token.email.trim()
+      ? text(auth.token.email, "Verified email", 160)
+      : typeof data?.email === "string" && data.email.trim()
+        ? text(data.email, "Campus email", 160)
+        : text(auth.token.phone_number, "Verified phone number", 40);
   const foundRef = db.collection("foundItems").doc(foundItemId);
   const lostRef = db.collection("privateItems").doc(lostReportId);
   const foundPrivateRef = db.collection("privateItems").doc(foundItemId);

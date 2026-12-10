@@ -43,6 +43,7 @@ import {
   firebaseConfigured,
   getRemoteMatches,
   getWorkspace,
+  isVerifiedAccount,
   matchRemoteFoundItem,
   reviewRemoteClaim,
   reviewRemoteFoundReport,
@@ -317,9 +318,10 @@ function App() {
     return onAuthStateChanged(auth, (user) => {
       setAuthUser(user);
       setAuthReady(true);
-      setEmailVerified(Boolean(user?.emailVerified));
+      const verified = isVerifiedAccount(user);
+      setEmailVerified(verified);
       setCloudError("");
-      if (!user?.emailVerified && !demoMode) {
+      if (!verified && !demoMode) {
         setData({ items: [], claims: [] });
         setIsCoordinator(false);
       }
@@ -396,7 +398,7 @@ function App() {
   function exitDemoMode() {
     setDemoMode(false);
     setPage("home");
-    if (!authUser?.emailVerified) {
+    if (!isVerifiedAccount(authUser)) {
       setData({ items: [], claims: [] });
       setIsCoordinator(false);
     }
@@ -825,7 +827,7 @@ function App() {
               openPage("matches");
             }}
             onOpenPickup={() => openPage("pickup")}
-            profileEmail={authUser?.email}
+            profileEmail={authUser?.email || authUser?.phoneNumber}
             isDemo={isDemo}
             demoRole={demoRole}
           />
@@ -1399,7 +1401,7 @@ function ClaimPage({ item, lost, hasPrivateClue, onSubmit, onBack, defaultName, 
         <label className="field"><span>Identifying mark, sticker, or inside detail <i>*</i></span><textarea rows={3} maxLength={180} value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Describe a sticker, engraving, scratch, contents, or unique mark..." /></label>
         <label className="field claim-extra-field"><span>Where or when you last had it <span className="optional">(optional)</span></span><input maxLength={80} value={contextAnswer} onChange={(event) => setContextAnswer(event.target.value)} placeholder="e.g. Left on the 2nd floor table near the window" /></label>
         <div className="claim-step claim-step-contact"><span>2</span><div><h2>How can we reach you?</h2><p>We’ll use your campus email to share safe pickup instructions.</p></div></div>
-        <div className="form-grid"><label className="field"><span>Your name <i>*</i></span><input value={name} onChange={(event) => setName(event.target.value)} /></label>        <label className="field"><span>Campus email <i>*</i></span><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} disabled={!isDemo} /></label></div>
+        <div className="form-grid"><label className="field"><span>Your name <i>*</i></span><input value={name} onChange={(event) => setName(event.target.value)} /></label>        <label className="field"><span>Campus email <i>*</i></span><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} disabled={!isDemo && Boolean(defaultEmail)} /></label></div>
         <div className="claim-review-note"><ShieldCheck size={17} /><span>Claims are reviewed by a campus coordinator. AI suggestions never approve a claim automatically.</span></div>
         {error && <div className="form-error" role="alert"><X size={16} />{error}</div>}
         <div className="form-actions"><button type="button" className="button button-quiet" onClick={onBack}>Cancel</button><button type="submit" className="button button-primary" disabled={loading}>{loading ? <><span className="spinner" /> Sending…</> : <>Send for review <ArrowRight size={16} /></>}</button></div>

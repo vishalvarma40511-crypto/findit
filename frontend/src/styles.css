@@ -729,6 +729,11 @@ h1, h2, h3 { font-family: "Aptos Display", "Segoe UI", sans-serif; color: var(--
 }
 
 .auth-demo-button { width: 100%; margin-top: 12px; }
+.auth-method-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 14px; padding: 4px; border: 1px solid #dce5eb; border-radius: 10px; background: #f4f8fa; }
+.auth-method-tab { min-height: 36px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0; border-radius: 7px; color: var(--slate); background: transparent; font-size: 10px; font-weight: 700; transition: background .15s ease, color .15s ease; }
+.auth-method-tab.active { color: var(--navy); background: white; box-shadow: 0 1px 4px rgba(20,43,74,.08); }
+.auth-phone-actions { display: flex; justify-content: center; gap: 16px; }
+.auth-phone-actions .auth-mode-toggle { margin: 4px 0 0; }
 .demo-role-bar { border-bottom: 1px solid #d9e6ee; background: var(--blue-soft); }
 .demo-role-wrap { width: min(1190px, calc(100% - 64px)); min-height: 48px; margin: 0 auto; padding: 7px 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .demo-role-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

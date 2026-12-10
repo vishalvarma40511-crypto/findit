@@ -3,12 +3,15 @@ import {
   createUserWithEmailAndPassword,
   GithubAuthProvider,
   GoogleAuthProvider,
+  RecaptchaVerifier,
   getAuth,
   reload,
   sendEmailVerification,
   signInWithEmailAndPassword,
+  signInWithPhoneNumber,
   signInWithPopup,
   signOut,
+  type ConfirmationResult,
   type User,
 } from "firebase/auth";
 import { getFunctions, httpsCallable } from "firebase/functions";
@@ -76,6 +79,31 @@ export async function signInWithProvider(providerName: "google" | "github") {
       : new GithubAuthProvider();
   if (providerName === "github") provider.addScope("user:email");
   await signInWithPopup(auth, provider);
+}
+
+export function isVerifiedAccount(user: User | null): boolean {
+  return Boolean(user && (user.emailVerified || user.phoneNumber));
+}
+
+export async function startPhoneSignIn(
+  phoneNumber: string,
+  container: HTMLElement,
+): Promise<{ confirmation: ConfirmationResult; verifier: RecaptchaVerifier }> {
+  if (!auth) throw new Error("Firebase is not configured.");
+  container.innerHTML = "";
+  const verifier = new RecaptchaVerifier(auth, container, { size: "invisible" });
+  try {
+    const confirmation = await signInWithPhoneNumber(auth, phoneNumber, verifier);
+    return { confirmation, verifier };
+  } catch (error) {
+    verifier.clear();
+    container.innerHTML = "";
+    throw error;
+  }
+}
+
+export async function confirmPhoneCode(confirmation: ConfirmationResult, code: string) {
+  await confirmation.confirm(code);
 }
 
 export async function signOutUser() {

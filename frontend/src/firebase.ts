@@ -23,6 +23,7 @@ const config = {
 };
 
 export const firebaseConfigured = Object.values(config).every((value) => Boolean(value));
+const backendUrl = String(import.meta.env.VITE_BACKEND_URL || "").trim().replace(/\/+$/, "");
 const app = firebaseConfigured ? (getApps().length ? getApp() : initializeApp(config)) : undefined;
 export const auth = app ? getAuth(app) : undefined;
 const functions = app ? getFunctions(app, "us-central1") : undefined;
@@ -30,6 +31,28 @@ const functions = app ? getFunctions(app, "us-central1") : undefined;
 export type CloudWorkspace = SavedData & { isCoordinator: boolean };
 
 function callable<TInput, TOutput>(name: string) {
+  if (backendUrl) {
+    return async (input?: TInput): Promise<{ data: TOutput }> => {
+      const currentUser = auth?.currentUser;
+      if (!currentUser) throw new Error("Sign in to continue.");
+      const idToken = await currentUser.getIdToken();
+      const response = await fetch(`${backendUrl}/api/${name}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ data: input ?? {} }),
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | { result?: TOutput; error?: { message?: string } }
+        | null;
+      if (!response.ok) {
+        throw new Error(payload?.error?.message || `Backend request failed (${response.status}).`);
+      }
+      return { data: payload?.result as TOutput };
+    };
+  }
   if (!functions) throw new Error("Firebase is not configured.");
   return httpsCallable<TInput, TOutput>(functions, name);
 }

@@ -6,7 +6,8 @@
     "node": "22"
   },
   "scripts": {
-    "lint": "node --check index.js"
+    "start": "node server.js",
+    "lint": "node --check index.js && node --check handlers.js && node --check server.js"
   },
   "dependencies": {
     "firebase-admin": "^14.6.0",

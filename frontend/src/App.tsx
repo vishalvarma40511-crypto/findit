@@ -27,6 +27,14 @@ import {
 import { onAuthStateChanged, type User } from "firebase/auth";
 import { AuthGate } from "./AuthGate";
 import {
+  FindHubMap,
+  MapLocationPicker,
+  envMapsKey,
+  loadStoredMapsKey,
+  reverseGeocode,
+  saveStoredMapsKey,
+} from "./GoogleMaps";
+import {
   auth,
   confirmRemoteReturn,
   createRemoteClaim,
@@ -65,6 +73,7 @@ export type CampusItem = {
   privateClue?: string;
   photo?: string;
   geo?: Coordinates;
+  approxGeo?: { latitude: number; longitude: number; radiusMeters: number };
   aiGenerated?: boolean;
   aiReviewed?: boolean;
   aiConfidence?: number;
@@ -274,6 +283,9 @@ function App() {
   const [remoteSuggestions, setRemoteSuggestions] = useState<MatchSuggestion[] | null>(null);
   const [matchesLoading, setMatchesLoading] = useState(false);
   const [matchingError, setMatchingError] = useState("");
+  const [customMapsKey, setCustomMapsKey] = useState<string>(() => loadStoredMapsKey());
+  const [focusedMapItemId, setFocusedMapItemId] = useState<string | null>(null);
+  const mapsApiKey = customMapsKey || envMapsKey;
 
   useEffect(() => {
     if (firebaseConfigured) return;
@@ -341,7 +353,7 @@ function App() {
     [data.items],
   );
   const availableItems = foundItems.filter(
-    (item) => item.status !== "Needs review" && item.status !== "Claim under review" && item.status !== "Ready for pickup" && item.status !== "Returned",
+    (item) => item.status !== "Claim under review" && item.status !== "Ready for pickup" && item.status !== "Returned",
   );
   const activeLost = data.items.find((item) => item.id === activeLostId && item.type === "lost");
   const activeFound = foundItems.find((item) => item.id === activeFoundId);
@@ -391,7 +403,7 @@ function App() {
           const result = await matchRemoteFoundItem(id);
           setNotice(
             result.reviewPending
-              ? "Found report saved as an AI draft for coordinator review. Matching will start after the draft is reviewed."
+              ? "Found report saved and visible to all users in Find Hub (marked for coordinator polish)."
               : result.suggestionsCreated
               ? `Found report saved. ${result.suggestionsCreated} possible match suggestion${result.suggestionsCreated === 1 ? "" : "s"} were saved privately for item owners. No email notification is sent.`
               : "Found report saved. No likely matches were identified yet; it remains available for future searches. No email notification is sent.",
@@ -622,6 +634,10 @@ function App() {
             onReport={openReport}
             onBrowse={() => openPage("browse")}
             onClaim={claimItem}
+            onViewOnMap={(item) => {
+              setFocusedMapItemId(item.id);
+              openPage("browse");
+            }}
             onHowItWorks={() => document.getElementById("how-it-works")?.scrollIntoView({ behavior: "smooth" })}
             isDemo={!firebaseConfigured}
             totalFoundCount={availableItems.length}
@@ -638,9 +654,16 @@ function App() {
             onClaim={claimItem}
             onReport={() => openReport()}
             isDemo={!firebaseConfigured}
+            mapsApiKey={mapsApiKey}
+            onSaveMapsKey={(nextKey) => {
+              saveStoredMapsKey(nextKey);
+              setCustomMapsKey(nextKey);
+            }}
+            focusedItemId={focusedMapItemId}
+            onFocusMapItem={(id) => setFocusedMapItemId(id)}
           />
         )}
-        {page === "report" && <ReportPage initialType={reportType} onSubmit={submitReport} onCancel={() => openPage("home")} isDemo={!firebaseConfigured} />}
+        {page === "report" && <ReportPage initialType={reportType} onSubmit={submitReport} onCancel={() => openPage("home")} isDemo={!firebaseConfigured} mapsApiKey={mapsApiKey} />}
         {page === "matches" && activeLost && (
           <MatchesPage
             lost={activeLost}
@@ -720,6 +743,7 @@ function HomePage({
   onReport,
   onBrowse,
   onClaim,
+  onViewOnMap,
   onHowItWorks,
   isDemo,
   totalFoundCount,
@@ -733,6 +757,7 @@ function HomePage({
   onReport: (type: "lost" | "found") => void;
   onBrowse: () => void;
   onClaim: (item: CampusItem) => void;
+  onViewOnMap: (item: CampusItem) => void;
   onHowItWorks: () => void;
   isDemo: boolean;
   totalFoundCount: number;
@@ -782,7 +807,7 @@ function HomePage({
         <ItemFilters search={search} category={category} categories={categories} setSearch={setSearch} setCategory={setCategory} compact />
         {items.length > 0 ? (
           <div className="items-grid home-items">
-            {items.map((item, index) => <ItemCard key={item.id} item={item} index={index} onClaim={onClaim} />)}
+            {items.map((item, index) => <ItemCard key={item.id} item={item} index={index} onClaim={onClaim} onViewOnMap={onViewOnMap} />)}
           </div>
         ) : <EmptyState title="No items found just yet" text="Try another search, or browse all recent reports." action="Browse found items" onClick={onBrowse} />}
         <div className="demo-caption"><Sparkles size={14} />{isDemo ? "Sample listings and AI matching are simulated demo data." : "Shared campus listings · Gemini match suggestions require coordinator review."}</div>
@@ -830,7 +855,17 @@ function ItemFilters({
 
 const itemIcons = [BookOpen, KeyRound, Laptop, Heart, PackageCheck];
 
-function ItemCard({ item, index, onClaim }: { item: CampusItem; index: number; onClaim: (item: CampusItem) => void }) {
+function ItemCard({
+  item,
+  index,
+  onClaim,
+  onViewOnMap,
+}: {
+  item: CampusItem;
+  index: number;
+  onClaim: (item: CampusItem) => void;
+  onViewOnMap?: (item: CampusItem) => void;
+}) {
   const Icon = itemIcons[index % itemIcons.length];
   const statusText = item.status === "Needs review" ? "AI draft · review needed" : item.status === "Possible match" ? "Possible match" : "Recently found";
   return (
@@ -844,7 +879,12 @@ function ItemCard({ item, index, onClaim }: { item: CampusItem; index: number; o
         <div className="item-meta">{item.category}<span>·</span>{item.color}</div>
         <h3>{item.title}</h3>
         <p className="item-location"><MapPin size={14} /> {item.location}</p>
-        <button className="item-action" onClick={() => onClaim(item)}>This could be mine <ArrowRight size={15} /></button>
+        <div className="item-card-actions">
+          <button className="item-action" onClick={() => onClaim(item)}>This could be mine <ArrowRight size={15} /></button>
+          {onViewOnMap && (item.approxGeo || item.geo) && (
+            <button type="button" className="item-map-button" onClick={() => onViewOnMap(item)}>Map zone</button>
+          )}
+        </div>
       </div>
     </article>
   );
@@ -864,6 +904,10 @@ function BrowsePage({
   onClaim,
   onReport,
   isDemo,
+  mapsApiKey,
+  onSaveMapsKey,
+  focusedItemId,
+  onFocusMapItem,
 }: {
   items: CampusItem[];
   search: string;
@@ -874,19 +918,30 @@ function BrowsePage({
   onClaim: (item: CampusItem) => void;
   onReport: () => void;
   isDemo: boolean;
+  mapsApiKey: string;
+  onSaveMapsKey: (nextKey: string) => void;
+  focusedItemId: string | null;
+  onFocusMapItem: (id: string) => void;
 }) {
   return (
     <section className="section page-section">
       <PageIntro eyebrow="CampusFind · Find Hub" title="Find items around campus." description="Search recent found items by name, color, or campus area. Exact pickup pins remain private until a coordinator approves a claim." />
+      <FindHubMap
+        items={items}
+        apiKey={mapsApiKey}
+        onSaveApiKey={onSaveMapsKey}
+        focusedItemId={focusedItemId}
+        onClaim={onClaim}
+      />
       <ItemFilters search={search} category={category} categories={categories} setSearch={setSearch} setCategory={setCategory} />
       <div className="browse-count">{items.length} {items.length === 1 ? "item" : "items"} to explore <span>·</span> {isDemo ? "Demo listings" : "Shared campus reports"}</div>
-      {items.length ? <div className="items-grid browse-items">{items.map((item, index) => <ItemCard key={item.id} item={item} index={index} onClaim={onClaim} />)}</div> : <EmptyState title="Nothing matches that search" text="Try a different keyword or clear the category filter." action="Report an item" onClick={onReport} />}
+      {items.length ? <div className="items-grid browse-items">{items.map((item, index) => <ItemCard key={item.id} item={item} index={index} onClaim={onClaim} onViewOnMap={(entry) => { onFocusMapItem(entry.id); window.scrollTo({ top: 0, behavior: "smooth" }); }} />)}</div> : <EmptyState title="Nothing matches that search" text="Try a different keyword or clear the category filter." action="Report an item" onClick={onReport} />}
       <div className="demo-disclaimer"><Sparkles size={16} /><span>{isDemo ? <><b>Demo data:</b> Sample matches use a deterministic text heuristic. Uploaded photos stay in this browser and are not analyzed.</> : <><b>Shared data:</b> Reports are stored in Firebase. Gemini suggestions are unverified and coordinators make all claim decisions.</>}</span></div>
     </section>
   );
 }
 
-function ReportPage({ initialType, onSubmit, onCancel, isDemo }: { initialType: "lost" | "found"; onSubmit: (item: Omit<CampusItem, "id" | "status" | "reporter" | "sample">) => void | Promise<void>; onCancel: () => void; isDemo: boolean }) {
+function ReportPage({ initialType, onSubmit, onCancel, isDemo, mapsApiKey }: { initialType: "lost" | "found"; onSubmit: (item: Omit<CampusItem, "id" | "status" | "reporter" | "sample">) => void | Promise<void>; onCancel: () => void; isDemo: boolean; mapsApiKey: string }) {
   const [type, setType] = useState<"lost" | "found">(initialType);
   const automaticFoundReport = type === "found" && !isDemo;
   const [form, setForm] = useState({ title: "", category: "", color: "", size: "", marks: "", description: "", date: new Date().toISOString().slice(0, 10), location: "", privateClue: "" });
@@ -894,6 +949,7 @@ function ReportPage({ initialType, onSubmit, onCancel, isDemo }: { initialType: 
   const [imageUrl, setImageUrl] = useState("");
   const [photo, setPhoto] = useState("");
   const [geo, setGeo] = useState<Coordinates>();
+  const [locationLabel, setLocationLabel] = useState("");
   const [geoMessage, setGeoMessage] = useState("");
   const [isLocating, setIsLocating] = useState(false);
   const [error, setError] = useState("");
@@ -907,7 +963,7 @@ function ReportPage({ initialType, onSubmit, onCancel, isDemo }: { initialType: 
       return;
     }
     if (automaticFoundReport && !geo) {
-      setError("Share your current GPS location to report a found item.");
+      setError("Share your current GPS location or pick a pin on the map to report a found item.");
       return;
     }
     if (!automaticFoundReport && (!form.title.trim() || !form.category || !form.color.trim() || !form.size.trim() || !form.marks.trim() || !form.description.trim() || !form.date || !form.location)) {
@@ -926,7 +982,7 @@ function ReportPage({ initialType, onSubmit, onCancel, isDemo }: { initialType: 
         marks: automaticFoundReport ? "" : form.marks.trim(),
         description: automaticFoundReport ? "" : form.description.trim(),
         date: automaticFoundReport ? new Date().toISOString().slice(0, 10) : form.date,
-        location: automaticFoundReport ? "Campus" : form.location,
+        location: automaticFoundReport ? (locationLabel || "Campus") : form.location,
         type,
         privateClue: type === "lost" ? form.privateClue.trim() : undefined,
         photo: photo || undefined,
@@ -941,21 +997,25 @@ function ReportPage({ initialType, onSubmit, onCancel, isDemo }: { initialType: 
 
   function captureLocation() {
     if (!navigator.geolocation) {
-      setGeoMessage(automaticFoundReport ? "GPS is not available in this browser. Enable location access to submit this found report." : "Location is not available in this browser. Choose a campus area instead.");
+      setGeoMessage(automaticFoundReport ? "GPS is not available in this browser. Pick a pin on the map below or enable location access." : "Location is not available in this browser. Choose a campus area instead.");
       return;
     }
     setGeoMessage("");
     setIsLocating(true);
     navigator.geolocation.getCurrentPosition(
       (position) => {
-        setGeo({
+        const nextGeo = {
           latitude: Number(position.coords.latitude.toFixed(6)),
           longitude: Number(position.coords.longitude.toFixed(6)),
           accuracyMeters: Math.round(position.coords.accuracy),
           capturedAt: new Date().toISOString(),
-        });
+        };
+        setGeo(nextGeo);
         setGeoMessage("One-time GPS pin saved. Exact coordinates stay private until a coordinator approves a claim.");
         setIsLocating(false);
+        void reverseGeocode(nextGeo.latitude, nextGeo.longitude).then((label) => {
+          if (label) setLocationLabel(label);
+        });
       },
       (error) => {
         const message =
@@ -1033,8 +1093,17 @@ function ReportPage({ initialType, onSubmit, onCancel, isDemo }: { initialType: 
             <div className="location-capture">
               <div><b>{type === "found" ? "Current GPS location" : "Pin where you last had it"}</b><small>{automaticFoundReport ? "Required · exact pin is private and only shared after coordinator approval." : "Optional one-time location capture. No live tracking."}</small></div>
               <button type="button" className="button button-secondary button-small" onClick={captureLocation} disabled={isLocating}>{isLocating ? <><span className="spinner spinner-dark" /> Locating…</> : <><MapPin size={14} /> Use my current location</>}</button>
-              {geo && <span className="location-coordinate">Pin saved · ±{geo.accuracyMeters} m accuracy</span>}
+              {geo && <span className="location-coordinate">Pin saved · ±{geo.accuracyMeters} m accuracy{locationLabel ? ` · ${locationLabel}` : ""}</span>}
               {geoMessage && <span className={geo ? "location-message success" : "location-message"} role="status">{geoMessage}</span>}
+              <MapLocationPicker
+                apiKey={mapsApiKey}
+                geo={geo}
+                onChangeGeo={(nextGeo) => {
+                  setGeo(nextGeo);
+                  setGeoMessage("Map pin saved. Exact coordinates stay private until a coordinator approves a claim.");
+                }}
+                onResolvedPlace={(label) => setLocationLabel(label)}
+              />
             </div>
           </div>
           <div className="form-card">

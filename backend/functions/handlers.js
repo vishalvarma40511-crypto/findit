@@ -221,6 +221,15 @@ async function analyzeFoundPhoto(photo, apiKey) {
   };
 }
 
+function approximateCoordinates(geo) {
+  if (!geo) return undefined;
+  return {
+    latitude: Number((Math.round(geo.latitude * 500) / 500).toFixed(4)),
+    longitude: Number((Math.round(geo.longitude * 500) / 500).toFixed(4)),
+    radiusMeters: 250,
+  };
+}
+
 function publicFoundItem(item) {
   return {
     id: item.id,
@@ -231,6 +240,7 @@ function publicFoundItem(item) {
     size: item.size,
     date: item.date,
     location: item.location,
+    ...(item.approxGeo ? { approxGeo: item.approxGeo } : {}),
     status: item.status,
     aiGenerated: item.aiGenerated === true,
     aiReviewed: item.aiReviewed === true,
@@ -253,6 +263,7 @@ function itemFromPrivate(snapshot, currentUid, photoUrl) {
     location: item.location,
     privateClue: item.privateClue,
     geo: item.geo,
+    approxGeo: item.approxGeo,
     photo: photoUrl,
     aiGenerated: item.aiGenerated === true,
     aiReviewed: item.aiReviewed === true,
@@ -402,6 +413,11 @@ async function createReport({ auth: rawAuth, data, geminiApiKey }) {
   const publicRef = type === "found" ? db.collection("foundItems").doc(itemRef.id) : null;
   const now = new Date().toISOString();
 
+  const reportedLocation =
+    typeof report.location === "string" && report.location.trim() && report.location.trim().length <= 80
+      ? report.location.trim()
+      : "Campus";
+
   const item = {
     id: itemRef.id,
     type,
@@ -412,13 +428,16 @@ async function createReport({ auth: rawAuth, data, geminiApiKey }) {
     marks: imageDraft ? "" : text(report.marks, "Identifying marks", 160),
     description: imageDraft ? imageDraft.description : text(report.description, "Description", 500),
     date: imageDraft ? now.slice(0, 10) : text(report.date, "Date", 20),
-    location: imageDraft ? "Campus" : text(report.location, "Campus area", 80),
+    location: imageDraft ? reportedLocation : text(report.location, "Campus area", 80),
     privateClue: type === "lost" && typeof report.privateClue === "string" ? report.privateClue.slice(0, 240) : "",
     status: imageDraft && (imageDraft.confidence < 0.65 || imageDraft.missingDetails.length > 0) ? "Needs review" : "Reported",
     ownerUid: auth.uid,
     createdAt: now,
   };
-  if (geo) item.geo = geo;
+  if (geo) {
+    item.geo = geo;
+    if (type === "found") item.approxGeo = approximateCoordinates(geo);
+  }
   if (imageDraft) {
     item.aiGenerated = true;
     item.aiConfidence = imageDraft.confidence;
@@ -610,7 +629,7 @@ async function suggestMatches({ auth: rawAuth, data, geminiApiKey }) {
   const lost = lostSnapshot.data();
   const foundReports = await db.collection("foundItems").orderBy("createdAt", "desc").limit(100).get();
   const prefiltered = foundReports.docs
-    .filter((snapshot) => ["Reported", "Possible match"].includes(snapshot.data().status))
+    .filter((snapshot) => ["Reported", "Possible match", "Needs review"].includes(snapshot.data().status))
     .map((snapshot) => {
       const found = snapshot.data();
       return { snapshot, found, score: roughMatchScore(lost, found) };
@@ -711,7 +730,7 @@ async function createClaim({ auth: rawAuth, data }) {
       throw new HttpsError("failed-precondition", "You cannot claim an item you reported as found.");
     }
     if (
-      !["Reported", "Possible match"].includes(foundSnapshot.data().status) ||
+      !["Reported", "Possible match", "Needs review"].includes(foundSnapshot.data().status) ||
       !["Reported", "Possible match"].includes(lostSnapshot.data().status)
     ) {
       throw new HttpsError("failed-precondition", "This item or lost report is no longer available for a new claim.");

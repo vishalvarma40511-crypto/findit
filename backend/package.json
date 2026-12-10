@@ -1,0 +1,11 @@
+{
+  "name": "campusfind-backend",
+  "private": true,
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "postinstall": "npm --prefix functions install",
+    "start": "node functions/server.js"
+  }
+}

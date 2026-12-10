@@ -4,3 +4,4 @@ dist/
 .env*
 !.env.example
 !frontend/.env.example
+backend/functions/.data/

@@ -1,10 +1,13 @@
 const crypto = require("node:crypto");
+const path = require("node:path");
 const { cert, getApp, getApps, initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore } = require("firebase-admin/firestore");
 const { getStorage } = require("firebase-admin/storage");
 const { HttpsError } = require("firebase-functions/v2/https");
 const { logger } = require("firebase-functions");
+const { verifyFirebaseJwt } = require("./jwt-verify");
+const { createLocalDb } = require("./local-store");
 
 function parseServiceAccount() {
   const raw = process.env.FIREBASE_SERVICE_ACCOUNT || process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
@@ -34,19 +37,20 @@ function parseServiceAccount() {
 }
 
 let serviceAccountError = "";
+let parsedServiceAccount = null;
 let adminCredentialsConfigured = Boolean(
   process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.FIREBASE_CONFIG,
 );
 if (!getApps().length) {
   try {
-    const serviceAccount = parseServiceAccount();
-    if (serviceAccount) {
+    parsedServiceAccount = parseServiceAccount();
+    if (parsedServiceAccount) {
       adminCredentialsConfigured = true;
       const storageBucket =
         process.env.FIREBASE_STORAGE_BUCKET ||
-        (serviceAccount.project_id ? `${serviceAccount.project_id}.firebasestorage.app` : undefined);
+        (parsedServiceAccount.project_id ? `${parsedServiceAccount.project_id}.firebasestorage.app` : undefined);
       initializeApp({
-        credential: cert(serviceAccount),
+        credential: cert(parsedServiceAccount),
         ...(storageBucket ? { storageBucket } : {}),
       });
     } else {
@@ -59,15 +63,39 @@ if (!getApps().length) {
   }
 }
 
-const db = getFirestore();
+const projectId =
+  process.env.FIREBASE_PROJECT_ID || parsedServiceAccount?.project_id || "lost-or-found-c3123";
+
+function hasAdminCredentials() {
+  return !serviceAccountError && adminCredentialsConfigured;
+}
+
+const dataFile = process.env.DATA_FILE || path.join(__dirname, ".data", "campusfind-db.json");
+const db = hasAdminCredentials() ? getFirestore() : createLocalDb(dataFile);
 
 function getBucket() {
   const name = process.env.FIREBASE_STORAGE_BUCKET || getApp().options.storageBucket;
   return name ? getStorage().bucket(name) : getStorage().bucket();
 }
 
-function hasAdminCredentials() {
-  return !serviceAccountError && adminCredentialsConfigured;
+const coordinatorEmails = new Set(
+  (process.env.COORDINATOR_EMAILS || "")
+    .split(",")
+    .map((email) => email.trim().toLowerCase())
+    .filter(Boolean),
+);
+
+function isCoordinatorUser(auth) {
+  if (auth?.token?.coordinator === true) return true;
+  const email = typeof auth?.token?.email === "string" ? auth.token.email.toLowerCase() : "";
+  return Boolean(email && auth?.token?.email_verified === true && coordinatorEmails.has(email));
+}
+
+async function verifyIdToken(idToken) {
+  if (hasAdminCredentials()) {
+    return getAuth().verifyIdToken(idToken);
+  }
+  return verifyFirebaseJwt(idToken, projectId);
 }
 
 function requireUser(auth) {
@@ -81,7 +109,7 @@ function requireUser(auth) {
 }
 
 function requireCoordinator(auth) {
-  if (auth.token.coordinator !== true) {
+  if (!isCoordinatorUser(auth)) {
     throw new HttpsError("permission-denied", "Coordinator access is required.");
   }
 }
@@ -397,25 +425,30 @@ async function createReport({ auth: rawAuth, data, geminiApiKey }) {
     item.missingDetails = imageDraft.missingDetails;
   }
   if (photo) {
-    const extension = photo.contentType.split("/")[1].replace("jpeg", "jpg");
-    const photoPath = `itemPhotos/${auth.uid}/${itemRef.id}.${extension}`;
-    try {
-      await getBucket().file(photoPath).save(photo.buffer, {
-        resumable: false,
-        metadata: { contentType: photo.contentType, cacheControl: "private, max-age=0, no-cache" },
-      });
-      item.photoPath = photoPath;
+    if (!hasAdminCredentials()) {
+      item.photoDataUrl = report.photo;
       item.photoContentType = photo.contentType;
-    } catch (storageError) {
-      const code = storageError?.code;
-      const message = String(storageError?.message || "");
-      const storageUnavailable = code === 404 || /bucket|storage|not exist|billing/i.test(message);
-      if (storageUnavailable && typeof report.photo === "string" && report.photo.length <= 700_000) {
-        logger.warn("Storage unavailable; storing compressed photo privately in Firestore", { message });
-        item.photoDataUrl = report.photo;
+    } else {
+      const extension = photo.contentType.split("/")[1].replace("jpeg", "jpg");
+      const photoPath = `itemPhotos/${auth.uid}/${itemRef.id}.${extension}`;
+      try {
+        await getBucket().file(photoPath).save(photo.buffer, {
+          resumable: false,
+          metadata: { contentType: photo.contentType, cacheControl: "private, max-age=0, no-cache" },
+        });
+        item.photoPath = photoPath;
         item.photoContentType = photo.contentType;
-      } else {
-        throw storageError;
+      } catch (storageError) {
+        const code = storageError?.code;
+        const message = String(storageError?.message || "");
+        const storageUnavailable = code === 404 || /bucket|storage|not exist|billing/i.test(message);
+        if (storageUnavailable && typeof report.photo === "string" && report.photo.length <= 700_000) {
+          logger.warn("Storage unavailable; storing compressed photo privately in Firestore", { message });
+          item.photoDataUrl = report.photo;
+          item.photoContentType = photo.contentType;
+        } else {
+          throw storageError;
+        }
       }
     }
   }
@@ -431,7 +464,7 @@ async function createReport({ auth: rawAuth, data, geminiApiKey }) {
 async function getWorkspace({ auth: rawAuth }) {
   const auth = requireUser(rawAuth);
   const uid = auth.uid;
-  const coordinator = auth.token.coordinator === true;
+  const coordinator = isCoordinatorUser(auth);
 
   const [foundSnapshot, privateSnapshot, claimantClaims, ownerClaims, matchSnapshot] = await Promise.all([
     db.collection("foundItems").orderBy("createdAt", "desc").limit(100).get(),
@@ -441,7 +474,7 @@ async function getWorkspace({ auth: rawAuth }) {
     coordinator
       ? db.collection("claims").limit(100).get()
       : db.collection("claims").where("claimantUid", "==", uid).limit(100).get(),
-    coordinator || auth.token.coordinator
+    coordinator
       ? Promise.resolve(null)
       : db.collection("claims").where("foundOwnerUid", "==", uid).limit(100).get(),
     coordinator
@@ -613,7 +646,7 @@ async function matchFoundItem({ auth: rawAuth, data, geminiApiKey }) {
     db.collection("privateItems").doc(foundItemId).get(),
     db.collection("foundItems").doc(foundItemId).get(),
   ]);
-  if (!foundSnapshot.exists || foundSnapshot.data().type !== "found" || (foundSnapshot.data().ownerUid !== auth.uid && auth.token.coordinator !== true) || !publicFoundSnapshot.exists) {
+  if (!foundSnapshot.exists || foundSnapshot.data().type !== "found" || (foundSnapshot.data().ownerUid !== auth.uid && !isCoordinatorUser(auth)) || !publicFoundSnapshot.exists) {
     throw new HttpsError("permission-denied", "You can only match your own found report.");
   }
   if (foundSnapshot.data().status === "Needs review") {
@@ -763,8 +796,9 @@ async function confirmReturn({ auth: rawAuth, data }) {
 }
 
 module.exports = {
-  verifyIdToken: (idToken) => getAuth().verifyIdToken(idToken),
+  verifyIdToken,
   hasAdminCredentials,
+  getProjectId: () => projectId,
   getServiceAccountError: () => serviceAccountError,
   handlers: {
     createReport,

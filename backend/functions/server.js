@@ -1,6 +1,6 @@
 const http = require("node:http");
 const { HttpsError } = require("firebase-functions/v2/https");
-const { getServiceAccountError, handlers, hasAdminCredentials, verifyIdToken } = require("./handlers");
+const { getProjectId, getServiceAccountError, handlers, hasAdminCredentials, verifyIdToken } = require("./handlers");
 
 const PORT = Number(process.env.PORT) || 8080;
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
@@ -103,7 +103,9 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 200, {
       ok: true,
       service: "campusfind-backend",
-      firebaseConfigured: hasAdminCredentials(),
+      mode: hasAdminCredentials() ? "firestore" : "local-store",
+      firebaseAuthProject: getProjectId(),
+      firebaseAdminConfigured: hasAdminCredentials(),
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
       ...(serviceAccountError ? { serviceAccountError } : {}),
     });
@@ -123,12 +125,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
-    if (!hasAdminCredentials()) {
+    const serviceAccountError = getServiceAccountError();
+    if (serviceAccountError) {
       throw new HttpsError(
         "failed-precondition",
-        getServiceAccountError()
-          ? `Firebase Admin configuration error: ${getServiceAccountError()}`
-          : "Firebase service account credentials are not configured on the backend.",
+        `Firebase Admin configuration error: ${serviceAccountError}`,
       );
     }
     const auth = await verifyBearerToken(req);

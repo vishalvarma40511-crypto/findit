@@ -7,7 +7,7 @@
   },
   "scripts": {
     "start": "node server.js",
-    "lint": "node --check index.js && node --check handlers.js && node --check server.js"
+    "lint": "node --check index.js && node --check handlers.js && node --check server.js && node --check jwt-verify.js && node --check local-store.js"
   },
   "dependencies": {
     "firebase-admin": "^14.6.0",

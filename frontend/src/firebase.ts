@@ -135,6 +135,11 @@ export async function confirmRemoteReturn(claimId: string, code: string) {
   return result.data;
 }
 
+export async function updateRemoteItemStatus(itemId: string, status: CampusItem["status"]) {
+  const result = await callable<{ itemId: string; status: CampusItem["status"] }, { status: CampusItem["status"] }>("updateItemStatus")({ itemId, status });
+  return result.data;
+}
+
 export function errorMessage(error: unknown) {
   if (error instanceof Error && error.message) return error.message;
   return "Something went wrong. Please try again.";

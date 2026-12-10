@@ -47,9 +47,11 @@ import {
   reviewRemoteClaim,
   reviewRemoteFoundReport,
   signOutUser,
+  updateRemoteItemStatus,
 } from "./firebase";
 
-type Page = "home" | "browse" | "report" | "matches" | "claim" | "track" | "admin";
+type Page = "home" | "browse" | "report" | "matches" | "claim" | "track" | "pickup" | "admin";
+type DemoRole = "student" | "finder" | "administrator";
 type ItemStatus =
   | "Reported"
   | "Needs review"
@@ -92,6 +94,7 @@ export type Claim = {
   status: ClaimStatus;
   handoverCode?: string;
   isClaimant?: boolean;
+  isFinder?: boolean;
   createdAt: string;
 };
 export type MatchSuggestion = {
@@ -215,6 +218,16 @@ function freshData(): SavedData {
         createdAt: "Today, 9:42 AM",
       },
     ],
+    matches: [
+      {
+        id: "match-demo-1",
+        itemId: "found-thermos",
+        lostReportId: "lost-demo",
+        score: 89,
+        reasons: ["Same category (Bottle)", "Similar color (Navy blue)", "Found near Arts Quad the same day"],
+        summary: "Possible match: similar color and item type; found near Arts Quad the same day.",
+      },
+    ],
   };
 }
 
@@ -262,6 +275,9 @@ function statusLabel(status: ClaimStatus): string {
 }
 
 function App() {
+  const [demoMode, setDemoMode] = useState(!firebaseConfigured);
+  const [demoRole, setDemoRole] = useState<DemoRole>("student");
+  const isDemo = !firebaseConfigured || demoMode;
   const [data, setData] = useState<SavedData>(() =>
     firebaseConfigured ? { items: [], claims: [] } : loadData(),
   );
@@ -288,13 +304,13 @@ function App() {
   const mapsApiKey = customMapsKey || envMapsKey;
 
   useEffect(() => {
-    if (firebaseConfigured) return;
+    if (!isDemo) return;
     try {
       localStorage.setItem("campusfind-v1", JSON.stringify(data));
     } catch {
       setStorageError("Changes could not be saved in this browser. Please check available storage.");
     }
-  }, [data]);
+  }, [data, isDemo]);
 
   useEffect(() => {
     if (!firebaseConfigured || !auth) return;
@@ -303,15 +319,15 @@ function App() {
       setAuthReady(true);
       setEmailVerified(Boolean(user?.emailVerified));
       setCloudError("");
-      if (!user?.emailVerified) {
+      if (!user?.emailVerified && !demoMode) {
         setData({ items: [], claims: [] });
         setIsCoordinator(false);
       }
     });
-  }, []);
+  }, [demoMode]);
 
   useEffect(() => {
-    if (!firebaseConfigured || !authUser || !emailVerified) return;
+    if (isDemo || !authUser || !emailVerified) return;
     let active = true;
     let loading = false;
     const syncWorkspace = async (initial = false) => {
@@ -340,7 +356,7 @@ function App() {
       window.clearInterval(interval);
       window.removeEventListener("focus", handleFocus);
     };
-  }, [authUser, emailVerified]);
+  }, [isDemo, authUser, emailVerified]);
 
   async function refreshCloudWorkspace() {
     const workspace = await getWorkspace();
@@ -363,13 +379,45 @@ function App() {
     setNotice("");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
-  const openReport = (type: "lost" | "found" = "lost") => {
+  const openReport = (type: "lost" | "found" = isDemo && demoRole === "finder" ? "found" : "lost") => {
     setReportType(type);
     openPage("report");
   };
 
+  function enterDemoMode() {
+    setDemoMode(true);
+    setDemoRole("student");
+    setCloudError("");
+    setCloudLoading(false);
+    setData(loadData());
+    setPage("home");
+  }
+
+  function exitDemoMode() {
+    setDemoMode(false);
+    setPage("home");
+    if (!authUser?.emailVerified) {
+      setData({ items: [], claims: [] });
+      setIsCoordinator(false);
+    }
+  }
+
+  function resetDemoWorkspace() {
+    const fresh = freshData();
+    setData(fresh);
+    setActiveLostId("lost-demo");
+    setActiveFoundId("found-thermos");
+    setNotice("Demo workspace reset to sample campus reports.");
+  }
+
+  function switchDemoRole(nextRole: DemoRole) {
+    setDemoRole(nextRole);
+    if (nextRole === "administrator") openPage("admin");
+    else if (page === "admin") openPage("home");
+  }
+
   async function submitReport(report: Omit<CampusItem, "id" | "status" | "reporter" | "sample">) {
-    if (firebaseConfigured) {
+    if (!isDemo) {
       const { id } = await createRemoteReport(report);
       setNotice(`Your ${report.type} report is saved. Reference: ${id.toUpperCase()}`);
       setCloudError("");
@@ -418,13 +466,35 @@ function App() {
       ...report,
       id: makeId(report.type),
       status: report.type === "lost" && availableItems.length > 0 ? "Possible match" : "Reported",
-      reporter: "You",
+      reporter: demoRole === "finder" ? "You (Finder)" : "You",
       sample: false,
     };
-    setData((current) => ({ ...current, items: [newItem, ...current.items] }));
+    const generatedMatches: MatchSuggestion[] =
+      newItem.type === "lost"
+        ? availableItems
+            .map((found) => {
+              const overlap = matchScore(newItem, found);
+              return {
+                id: makeId("match"),
+                itemId: found.id,
+                lostReportId: newItem.id,
+                score: overlap.score,
+                reasons: overlap.reasons,
+                summary: `Possible match: ${overlap.reasons.join("; ")}.`,
+              };
+            })
+            .sort((a, b) => b.score - a.score)
+            .slice(0, 3)
+        : [];
+    setData((current) => ({
+      ...current,
+      items: [newItem, ...current.items],
+      matches: [...generatedMatches, ...(current.matches || [])],
+    }));
     setNotice(`Your ${report.type} report is saved. Reference: ${newItem.id.toUpperCase()}`);
     if (newItem.type === "lost") {
       setActiveLostId(newItem.id);
+      setRemoteSuggestions(null);
       setPage("matches");
     } else {
       setPage("track");
@@ -441,7 +511,7 @@ function App() {
   }
 
   function claimItem(item: CampusItem) {
-    if (firebaseConfigured) {
+    if (!isDemo) {
       const lost =
         data.items.find((entry) => entry.id === activeLostId && entry.type === "lost" && entry.reporter === "You") ||
         data.items.find((entry) => entry.type === "lost" && entry.reporter === "You");
@@ -453,11 +523,19 @@ function App() {
       startClaim(item, lost.id);
       return;
     }
-    startClaim(item);
+    const demoLost =
+      data.items.find((entry) => entry.id === activeLostId && entry.type === "lost") ||
+      data.items.find((entry) => entry.type === "lost");
+    if (!demoLost) {
+      setNotice("First report the item you lost so we can match and verify your claim.");
+      openReport("lost");
+      return;
+    }
+    startClaim(item, demoLost.id);
   }
 
   async function submitClaim(claim: Omit<Claim, "id" | "status" | "createdAt">) {
-    if (firebaseConfigured) {
+    if (!isDemo) {
       await createRemoteClaim(claim);
       await refreshCloudWorkspace();
       setNotice("Your claim is with the campus coordinator. Your private answer stays hidden from public listings.");
@@ -485,7 +563,7 @@ function App() {
   }
 
   async function updateClaim(id: string, status: ClaimStatus) {
-    if (firebaseConfigured) {
+    if (!isDemo) {
       await reviewRemoteClaim(id, status);
       await refreshCloudWorkspace();
       return;
@@ -522,7 +600,20 @@ function App() {
     }));
   }
 
+  async function updateItemStatus(itemId: string, status: ItemStatus) {
+    if (!isDemo) {
+      await updateRemoteItemStatus(itemId, status);
+      await refreshCloudWorkspace();
+      return;
+    }
+    setData((current) => ({
+      ...current,
+      items: current.items.map((item) => (item.id === itemId ? { ...item, status } : item)),
+    }));
+  }
+
   async function reviewFoundReport(id: string, fields: { title: string; category: string; color: string; description: string }) {
+    if (isDemo) return;
     await reviewRemoteFoundReport(id, fields);
     await refreshCloudWorkspace();
     setNotice("AI draft reviewed and published. The listing is now available for item matching.");
@@ -538,7 +629,7 @@ function App() {
   }
 
   async function confirmReturn(claimId: string, code: string): Promise<boolean> {
-    if (firebaseConfigured) {
+    if (!isDemo) {
       try {
         await confirmRemoteReturn(claimId, code.trim());
         await refreshCloudWorkspace();
@@ -566,10 +657,10 @@ function App() {
     return matchesText && (category === "All items" || item.category === category);
   });
 
-  if (firebaseConfigured && !authReady) {
+  if (!isDemo && !authReady) {
     return <main className="auth-page"><div className="auth-card"><span className="spinner spinner-dark" /> Connecting securely…</div></main>;
   }
-  if (firebaseConfigured && (!authUser || !emailVerified)) {
+  if (!isDemo && (!authUser || !emailVerified)) {
     return (
       <AuthGate
         user={authUser}
@@ -577,9 +668,12 @@ function App() {
           setEmailVerified(true);
           setAuthUser(auth?.currentUser || null);
         }}
+        onEnterDemo={enterDemoMode}
       />
     );
   }
+
+  const canAccessAdmin = isDemo ? demoRole === "administrator" : isCoordinator;
 
   return (
     <div className="app-shell">
@@ -600,17 +694,47 @@ function App() {
           <nav className={`main-nav ${isMenuOpen ? "nav-open" : ""}`} aria-label="Main navigation">
             <button className={page === "home" ? "nav-link active" : "nav-link"} onClick={() => openPage("home")}>Home</button>
             <button className={page === "browse" ? "nav-link active" : "nav-link"} onClick={() => openPage("browse")}>Find Hub</button>
-            <button className={page === "track" ? "nav-link active" : "nav-link"} onClick={() => openPage("track")}>My activity</button>
-            {(!firebaseConfigured || isCoordinator) && <button className={page === "admin" ? "nav-link active" : "nav-link"} onClick={() => openPage("admin")}>
-              <span className="admin-nav-dot" /> {firebaseConfigured ? "Coordinator" : "Demo admin"}
+            <button className={page === "track" ? "nav-link active" : "nav-link"} onClick={() => openPage("track")}>My reports</button>
+            <button className={page === "pickup" ? "nav-link active" : "nav-link"} onClick={() => openPage("pickup")}>Pickup</button>
+            {canAccessAdmin && <button className={page === "admin" ? "nav-link active" : "nav-link"} onClick={() => openPage("admin")}>
+              <span className="admin-nav-dot" /> {isDemo ? "Admin dashboard" : "Coordinator"}
             </button>}
             <button className="nav-report" onClick={() => openReport()}>
               <Plus size={16} /> Report an item
             </button>
-            {firebaseConfigured && <button className="nav-link" onClick={() => void signOutUser()}>Sign out</button>}
+            {!isDemo && firebaseConfigured && <button className="nav-link" onClick={() => void signOutUser()}>Sign out</button>}
           </nav>
         </div>
       </header>
+
+      {isDemo && (
+        <div className="demo-role-bar">
+          <div className="demo-role-wrap">
+            <div className="demo-role-left">
+              <span className="demo-chip">DEMO MODE</span>
+              <span className="demo-role-label">Testing role:</span>
+              <div className="demo-role-pills" role="group" aria-label="Demo role selector">
+                {(["student", "finder", "administrator"] as const).map((role) => (
+                  <button
+                    key={role}
+                    type="button"
+                    className={demoRole === role ? "demo-role-pill active" : "demo-role-pill"}
+                    onClick={() => switchDemoRole(role)}
+                  >
+                    {role === "student" ? "Student" : role === "finder" ? "Finder" : "Administrator"}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="demo-role-actions">
+              <button type="button" className="demo-role-action" onClick={resetDemoWorkspace}>Reset demo</button>
+              {firebaseConfigured && (
+                <button type="button" className="demo-role-action primary" onClick={exitDemoMode}>Sign in with Firebase</button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <main>
         {notice && (
@@ -622,7 +746,7 @@ function App() {
         )}
         {storageError && <div className="storage-warning" role="alert">{storageError}</div>}
         {cloudError && <div className="storage-warning" role="alert">{cloudError}<button className="notice-dismiss" onClick={() => setCloudError("")}>Dismiss</button></div>}
-        {firebaseConfigured && cloudLoading && <div className="cloud-loading" role="status"><span className="spinner spinner-dark" /> Syncing your reports securely…</div>}
+        {!isDemo && cloudLoading && <div className="cloud-loading" role="status"><span className="spinner spinner-dark" /> Syncing your reports securely…</div>}
         {page === "home" && (
           <HomePage
             items={visibleItems.slice(0, 4)}
@@ -639,7 +763,7 @@ function App() {
               openPage("browse");
             }}
             onHowItWorks={() => document.getElementById("how-it-works")?.scrollIntoView({ behavior: "smooth" })}
-            isDemo={!firebaseConfigured}
+            isDemo={isDemo}
             totalFoundCount={availableItems.length}
           />
         )}
@@ -653,7 +777,7 @@ function App() {
             setCategory={setCategory}
             onClaim={claimItem}
             onReport={() => openReport()}
-            isDemo={!firebaseConfigured}
+            isDemo={isDemo}
             mapsApiKey={mapsApiKey}
             onSaveMapsKey={(nextKey) => {
               saveStoredMapsKey(nextKey);
@@ -663,7 +787,7 @@ function App() {
             onFocusMapItem={(id) => setFocusedMapItemId(id)}
           />
         )}
-        {page === "report" && <ReportPage initialType={reportType} onSubmit={submitReport} onCancel={() => openPage("home")} isDemo={!firebaseConfigured} mapsApiKey={mapsApiKey} />}
+        {page === "report" && <ReportPage initialType={reportType} onSubmit={submitReport} onCancel={() => openPage("home")} isDemo={isDemo} mapsApiKey={mapsApiKey} />}
         {page === "matches" && activeLost && (
           <MatchesPage
             lost={activeLost}
@@ -671,31 +795,59 @@ function App() {
             suggestions={remoteSuggestions}
             loading={matchesLoading}
             error={matchingError}
+            isDemo={isDemo}
             onClaim={(item) => startClaim(item, activeLost.id)}
             onBack={() => openPage("home")}
           />
         )}
-        {page === "matches" && !activeLost && firebaseConfigured && <div className="cloud-loading"><span className="spinner spinner-dark" /> Loading your report…</div>}
+        {page === "matches" && !activeLost && !isDemo && <div className="cloud-loading"><span className="spinner spinner-dark" /> Loading your report…</div>}
         {page === "claim" && activeFound && activeLost && (
           <ClaimPage
             item={activeFound}
             lost={activeLost}
+            hasPrivateClue={Boolean(activeLost.privateClue || activeFound.marks)}
             onSubmit={submitClaim}
-            defaultName={authUser?.displayName || ""}
-            defaultEmail={authUser?.email || ""}
-            isDemo={!firebaseConfigured}
+            defaultName={isDemo ? (demoRole === "finder" ? "Sam Rivera" : "Jordan Lee") : (authUser?.displayName || "")}
+            defaultEmail={isDemo ? (demoRole === "finder" ? "sam.rivera@campus.edu" : "jordan.lee@campus.edu") : (authUser?.email || "")}
+            isDemo={isDemo}
             onBack={() => openPage("browse")}
           />
         )}
         {page === "track" && (
-          <TrackPage data={data} onCodeSubmit={confirmReturn} onReport={() => openReport()} onMatch={(item, lostId) => startClaim(item, lostId)} profileEmail={authUser?.email} isDemo={!firebaseConfigured} />
+          <TrackPage
+            data={data}
+            onCodeSubmit={confirmReturn}
+            onReport={() => openReport()}
+            onMatch={(item, lostId) => startClaim(item, lostId)}
+            onViewMatchDetails={(lostId) => {
+              setActiveLostId(lostId);
+              setRemoteSuggestions(null);
+              openPage("matches");
+            }}
+            onOpenPickup={() => openPage("pickup")}
+            profileEmail={authUser?.email}
+            isDemo={isDemo}
+            demoRole={demoRole}
+          />
         )}
-        {page === "admin" && (!firebaseConfigured || isCoordinator) && (
+        {page === "pickup" && (
+          <PickupPage
+            data={data}
+            isDemo={isDemo}
+            demoRole={demoRole}
+            isCoordinator={isCoordinator}
+            onCodeSubmit={confirmReturn}
+            onBack={() => openPage("track")}
+          />
+        )}
+        {page === "admin" && canAccessAdmin && (
           <AdminPage
             data={data}
             onUpdate={updateClaim}
+            onStatusChange={updateItemStatus}
             onReviewReport={reviewFoundReport}
-            isDemo={!firebaseConfigured}
+            onOpenPickup={() => openPage("pickup")}
+            isDemo={isDemo}
           />
         )}
       </main>
@@ -703,7 +855,7 @@ function App() {
         <div className="footer-inner">
           <button className="footer-brand" onClick={() => openPage("home")}><Compass size={17} /> campusfind</button>
           <span>A little kindness goes a long way.</span>
-          <span className="footer-demo"><span className="demo-pulse" /> {firebaseConfigured ? "Shared Firebase workspace · verified accounts" : "Demo experience · data stays in this browser"}</span>
+          <span className="footer-demo"><span className="demo-pulse" /> {!isDemo ? "Shared Firebase workspace · verified accounts" : "Demo experience · data stays in this browser"}</span>
         </div>
       </footer>
     </div>
@@ -771,8 +923,8 @@ function HomePage({
             <h1>Lost something on campus?<br /><em>Let’s find it.</em></h1>
             <p className="hero-lede">A favorite hoodie, your everyday keys, the notebook full of ideas. We’ll help bring what matters back to you.</p>
             <div className="hero-actions">
-              <button className="button button-primary" onClick={() => onReport("lost")}>I lost something <ArrowUpRight size={17} /></button>
-              <button className="button button-secondary" onClick={() => onReport("found")}><Heart size={16} /> I found something</button>
+              <button className="button button-primary" onClick={() => onReport("lost")}>Report a lost item <ArrowUpRight size={17} /></button>
+              <button className="button button-secondary" onClick={() => onReport("found")}><Heart size={16} /> Report a found item</button>
             </div>
             <div className="hero-trust"><ShieldCheck size={16} /><span>Private clues stay private. Always.</span></div>
           </div>
@@ -1174,7 +1326,7 @@ function matchScore(lost: CampusItem, found: CampusItem) {
   return { score: Math.min(score, 96), reasons: reasons.length ? reasons : ["some details may be worth checking"] };
 }
 
-function MatchesPage({ lost, items, suggestions, loading, error, onClaim, onBack }: { lost: CampusItem; items: CampusItem[]; suggestions: MatchSuggestion[] | null; loading: boolean; error: string; onClaim: (item: CampusItem) => void; onBack: () => void }) {
+function MatchesPage({ lost, items, suggestions, loading, error, isDemo, onClaim, onBack }: { lost: CampusItem; items: CampusItem[]; suggestions: MatchSuggestion[] | null; loading: boolean; error: string; isDemo: boolean; onClaim: (item: CampusItem) => void; onBack: () => void }) {
   const matches = suggestions
     ? suggestions
         .map((suggestion) => {
@@ -1183,20 +1335,27 @@ function MatchesPage({ lost, items, suggestions, loading, error, onClaim, onBack
         })
         .filter((match): match is NonNullable<typeof match> => match !== null)
     : items
-        .map((item) => ({ item, ...matchScore(lost, item), summary: "" }))
+        .map((item) => {
+          const overlap = matchScore(lost, item);
+          return {
+            item,
+            ...overlap,
+            summary: `Possible match: ${overlap.reasons.join("; ")}.`,
+          };
+        })
         .sort((a, b) => b.score - a.score)
         .slice(0, 3);
-  const liveSuggestions = suggestions !== null;
+  const liveSuggestions = suggestions !== null && !isDemo;
   return (
     <section className="section page-section">
-      <PageIntro eyebrow={liveSuggestions ? "Gemini matching assistant" : "Matching assistant · simulated"} title="A few promising possibilities." description={`We compared details from “${lost.title}” with recent found items. These are suggestions—not confirmed matches.`} back={onBack} />
-      <div className="match-notice"><Sparkles size={18} /><div><b>Suggestions, not certainty.</b><span>{liveSuggestions ? "Gemini compares item details and photos where available. A coordinator reviews any claim before a return." : "Our demo compares item details, location, and date. A campus coordinator reviews any claim before a return."}</span></div><span className="demo-chip">{liveSuggestions ? "AI SUGGESTION" : "DEMO AI"}</span></div>
+      <PageIntro eyebrow={liveSuggestions ? "Gemini matching assistant" : "Matching assistant · simulated demo"} title="A few promising possibilities." description={`We compared details from “${lost.title}” with recent found items. These scores are estimates—not confirmed matches.`} back={onBack} />
+      <div className="match-notice"><Sparkles size={18} /><div><b>Suggestions, not certainty.</b><span>{liveSuggestions ? "Gemini compares item details and photos where available. A coordinator reviews any claim before a return." : "Our simulated demo compares descriptions, colors, dates, and campus areas. An administrator reviews any claim before a return."}</span></div><span className="demo-chip">{liveSuggestions ? "AI SUGGESTION" : "DEMO AI"}</span></div>
       {loading ? <div className="cloud-loading"><span className="spinner spinner-dark" /> Comparing reports…</div> : matches.length > 0 ? (
-        <div className="match-list">{matches.map(({ item, score, reasons }, index) => (
+        <div className="match-list">{matches.map(({ item, score, reasons, summary }, index) => (
           <article className="match-card" key={item.id}>
             <div className={`match-art item-image-${index % 5}`}>{index % 2 ? <KeyRound size={39} /> : <PackageCheck size={41} />}</div>
-            <div className="match-copy"><div className="match-kicker">POSSIBLE MATCH {index === 0 && <span className="best-match"><Sparkles size={12} /> Closest fit</span>}</div><h2>{item.title}</h2><p>{item.category} <span>·</span> {item.color}</p><div className="match-reasons">{reasons.map((reason) => <span key={reason}><CheckCircle2 size={13} />{reason}</span>)}</div><div className="match-location"><MapPin size={14} />{item.location} <span>·</span> {formatDate(item.date)}</div></div>
-            <div className="match-score"><div className="score-ring" style={{ "--score": `${score}%` } as React.CSSProperties}><span>{score}<small>%</small></span></div><small>detail overlap</small><button className="button button-primary button-small" onClick={() => onClaim(item)}>Check this match <ArrowRight size={14} /></button></div>
+            <div className="match-copy"><div className="match-kicker">POSSIBLE MATCH {index === 0 && <span className="best-match"><Sparkles size={12} /> Closest fit</span>}</div><h2>{item.title}</h2><p>{item.category} <span>·</span> {item.color}</p>{summary && <p className="match-explanation">“{summary}”</p>}<div className="match-reasons">{reasons.map((reason) => <span key={reason}><CheckCircle2 size={13} />{reason}</span>)}</div><div className="match-location"><MapPin size={14} />{item.location} <span>·</span> {formatDate(item.date)}</div></div>
+            <div className="match-score"><div className="score-ring" style={{ "--score": `${score}%` } as React.CSSProperties}><span>{score}<small>%</small></span></div><small>estimated match</small><button className="button button-primary button-small" onClick={() => onClaim(item)}>Check this match <ArrowRight size={14} /></button></div>
           </article>
         ))}</div>
       ) : error ? <EmptyState title="We couldn’t assess possible matches" text={`${error} Your report is saved, and you can still browse found items.`} /> : <EmptyState title="No possible matches yet" text="We’ll keep your report in your activity. Check back as new items are added." />}
@@ -1205,22 +1364,26 @@ function MatchesPage({ lost, items, suggestions, loading, error, onClaim, onBack
   );
 }
 
-function ClaimPage({ item, lost, onSubmit, onBack, defaultName, defaultEmail, isDemo }: { item: CampusItem; lost: CampusItem; onSubmit: (claim: Omit<Claim, "id" | "status" | "createdAt">) => void | Promise<void>; onBack: () => void; defaultName: string; defaultEmail: string; isDemo: boolean }) {
+function ClaimPage({ item, lost, hasPrivateClue, onSubmit, onBack, defaultName, defaultEmail, isDemo }: { item: CampusItem; lost: CampusItem; hasPrivateClue: boolean; onSubmit: (claim: Omit<Claim, "id" | "status" | "createdAt">) => void | Promise<void>; onBack: () => void; defaultName: string; defaultEmail: string; isDemo: boolean }) {
   const [answer, setAnswer] = useState("");
+  const [contextAnswer, setContextAnswer] = useState("");
   const [name, setName] = useState(defaultName || (isDemo ? "Jordan Lee" : ""));
   const [email, setEmail] = useState(defaultEmail || (isDemo ? "jordan.lee@campus.edu" : ""));
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!answer.trim() || !name.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    const combinedAnswer = contextAnswer.trim()
+      ? `${answer.trim()} · Context: ${contextAnswer.trim()}`.slice(0, 240)
+      : answer.trim();
+    if (!answer.trim() || !name.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       setError("Add your name, a valid campus email, and an ownership detail to continue.");
       return;
     }
     setError("");
     setLoading(true);
     try {
-      await onSubmit({ itemId: item.id, lostReportId: lost.id, claimant: name.trim(), email: email.trim(), answer: answer.trim() });
+      await onSubmit({ itemId: item.id, lostReportId: lost.id, claimant: name.trim(), email: email.trim(), answer: combinedAnswer });
     } catch (submitError) {
       setError(errorMessage(submitError));
     } finally {
@@ -1229,11 +1392,12 @@ function ClaimPage({ item, lost, onSubmit, onBack, defaultName, defaultEmail, is
   }
   return (
     <section className="section page-section narrow-section">
-      <PageIntro eyebrow="Private ownership check" title="Let’s make sure it’s yours." description="Your answers go only to a campus coordinator. They’re never added to public listings." back={onBack} />
+      <PageIntro eyebrow="Private ownership check" title="Let’s make sure it’s yours." description="Your answers go only to an administrator for private comparison. Correct clues are never shown publicly." back={onBack} />
       <div className="claim-item-summary"><span className="claim-item-icon"><PackageCheck size={24} /></span><span><small>POSSIBLE MATCH</small><b>{item.title}</b><small>{item.category} · {item.location}</small></span>{isDemo && <span className="demo-chip">DEMO</span>}</div>
       <form className="claim-form" onSubmit={submit} noValidate>
-        <div className="claim-step"><span>1</span><div><h2>Share a detail only the owner would know</h2><p>We won’t show you the clue saved with the original report. Add what you remember about your item so a coordinator can compare privately.</p></div></div>
-        <label className="field"><span>Your ownership detail <i>*</i></span><textarea rows={3} maxLength={240} value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Describe a mark, sticker, contents, or another identifying detail..." /></label>
+        <div className="claim-step"><span>1</span><div><h2>Answer private ownership verification</h2><p>{hasPrivateClue ? "The original report includes a private identifying clue (such as a sticker, scratch, engraving, or keychain). Share what distinguishes your item without seeing the saved clue." : "We won’t show any private details saved with the report. Describe a mark, sticker, contents, or unique feature."}</p></div></div>
+        <label className="field"><span>Identifying mark, sticker, or inside detail <i>*</i></span><textarea rows={3} maxLength={180} value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Describe a sticker, engraving, scratch, contents, or unique mark..." /></label>
+        <label className="field claim-extra-field"><span>Where or when you last had it <span className="optional">(optional)</span></span><input maxLength={80} value={contextAnswer} onChange={(event) => setContextAnswer(event.target.value)} placeholder="e.g. Left on the 2nd floor table near the window" /></label>
         <div className="claim-step claim-step-contact"><span>2</span><div><h2>How can we reach you?</h2><p>We’ll use your campus email to share safe pickup instructions.</p></div></div>
         <div className="form-grid"><label className="field"><span>Your name <i>*</i></span><input value={name} onChange={(event) => setName(event.target.value)} /></label>        <label className="field"><span>Campus email <i>*</i></span><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} disabled={!isDemo} /></label></div>
         <div className="claim-review-note"><ShieldCheck size={17} /><span>Claims are reviewed by a campus coordinator. AI suggestions never approve a claim automatically.</span></div>
@@ -1244,8 +1408,8 @@ function ClaimPage({ item, lost, onSubmit, onBack, defaultName, defaultEmail, is
   );
 }
 
-function TrackPage({ data, onCodeSubmit, onReport, onMatch, profileEmail, isDemo }: { data: SavedData; onCodeSubmit: (claimId: string, code: string) => Promise<boolean>; onReport: () => void; onMatch: (item: CampusItem, lostReportId: string) => void; profileEmail?: string | null; isDemo: boolean }) {
-  const myReports = data.items.filter((item) => item.reporter === "You" || item.id === "lost-demo");
+function TrackPage({ data, onCodeSubmit, onReport, onMatch, onViewMatchDetails, onOpenPickup, profileEmail, isDemo, demoRole }: { data: SavedData; onCodeSubmit: (claimId: string, code: string) => Promise<boolean>; onReport: () => void; onMatch: (item: CampusItem, lostReportId: string) => void; onViewMatchDetails: (lostReportId: string) => void; onOpenPickup: () => void; profileEmail?: string | null; isDemo: boolean; demoRole: DemoRole }) {
+  const myReports = data.items.filter((item) => item.reporter.startsWith("You") || item.id === "lost-demo");
   const [codes, setCodes] = useState<Record<string, string>>({});
   const [messages, setMessages] = useState<Record<string, string>>({});
   const claims = data.claims;
@@ -1255,10 +1419,16 @@ function TrackPage({ data, onCodeSubmit, onReport, onMatch, profileEmail, isDemo
     if (!item || !lost || ["Claim under review", "Ready for pickup", "Returned"].includes(item.status)) return [];
     return [{ ...match, item, lost }];
   });
+  const demoIdentity =
+    demoRole === "finder"
+      ? { initials: "SR", title: "Sam Rivera (Finder)", subtitle: "Demo finder role · sam.rivera@campus.edu" }
+      : demoRole === "administrator"
+        ? { initials: "AD", title: "Campus Administrator", subtitle: "Demo admin role · coordinator@campus.edu" }
+        : { initials: "JL", title: "Welcome back, Jordan", subtitle: "Demo student role · jordan.lee@campus.edu" };
   return (
     <section className="section page-section">
-      <PageIntro eyebrow="Your campusfind activity" title="Your items, all in one place." description={isDemo ? "Follow your reports and any claim updates. Sensitive details stay private." : "Follow your reports and any claim updates. Shared status and match suggestions sync about once a minute while this page is open."} />
-      <div className="track-summary"><div className="track-avatar">{isDemo ? "JL" : (profileEmail?.slice(0, 2).toUpperCase() || "CF")}</div><div><b>{isDemo ? "Welcome back, Jordan" : "Your verified account"}</b><span>{isDemo ? "Demo student account · jordan.lee@campus.edu" : profileEmail}</span></div>{isDemo && <span className="demo-chip">DEMO PROFILE</span>}</div>
+      <PageIntro eyebrow="My reports & updates" title="Your items, all in one place." description={isDemo ? "Follow your reports, match suggestions, and claim updates. Sensitive details stay private." : "Follow your reports and any claim updates. Shared status and match suggestions sync about once a minute while this page is open."} />
+      <div className="track-summary"><div className="track-avatar">{isDemo ? demoIdentity.initials : (profileEmail?.slice(0, 2).toUpperCase() || "CF")}</div><div><b>{isDemo ? demoIdentity.title : "Your verified account"}</b><span>{isDemo ? demoIdentity.subtitle : profileEmail}</span></div>{isDemo && <span className="demo-chip">DEMO PROFILE</span>}</div>
       <div className="track-section-heading"><div><h2>Your reports</h2><p>Updates on items you’ve reported lost or found.</p></div><button className="button button-secondary button-small" onClick={onReport}><Plus size={15} /> New report</button></div>
       {myReports.length ? <div className="report-list">{myReports.map((item) => <article className="report-row" key={item.id}>
         {item.photo && <img className="report-row-photo" src={item.photo} alt="Your private item photo" />}
@@ -1274,8 +1444,8 @@ function TrackPage({ data, onCodeSubmit, onReport, onMatch, profileEmail, isDemo
         </div>
         <StatusPill status={item.status} />
       </article>)}</div> : <EmptyState title="No reports just yet" text="When you report a lost or found item, it will show up here." action="Report an item" onClick={onReport} />}
-      {possibleMatches.length > 0 && <><div className="track-section-heading claims-heading"><div><h2>Possible matches</h2><p>AI suggestions only; confirm ownership with a coordinator.</p></div></div><div className="activity-match-list">{possibleMatches.map((match) => <article className="activity-match" key={match.id || `${match.lostReportId}-${match.itemId}`}><div><span className="match-kicker">POSSIBLE MATCH · {match.score}% suggestion</span><h3>{match.item.title}</h3><p>{match.summary}</p><small>{match.reasons.join(" · ")}</small></div><button className="button button-primary button-small" onClick={() => onMatch(match.item, match.lostReportId)}>Start private claim <ArrowRight size={14} /></button></article>)}</div></>}
-      <div className="track-section-heading claims-heading"><div><h2>Claim updates</h2><p>Safe handover details appear here after coordinator approval.</p></div></div>
+      {possibleMatches.length > 0 && <><div className="track-section-heading claims-heading"><div><h2>Possible matches</h2><p>Simulated estimates or AI suggestions; confirm ownership privately.</p></div></div><div className="activity-match-list">{possibleMatches.map((match) => <article className="activity-match" key={match.id || `${match.lostReportId}-${match.itemId}`}><div><span className="match-kicker">POSSIBLE MATCH · {match.score}% estimated</span><h3>{match.item.title}</h3><p>{match.summary}</p><small>{match.reasons.join(" · ")}</small></div><div className="activity-match-actions"><button className="button button-secondary button-small" onClick={() => onViewMatchDetails(match.lostReportId)}>Match details</button><button className="button button-primary button-small" onClick={() => onMatch(match.item, match.lostReportId)}>Start private claim <ArrowRight size={14} /></button></div></article>)}</div></>}
+      <div className="track-section-heading claims-heading"><div><h2>Claim updates</h2><p>Safe handover details appear here after coordinator approval.</p></div><button className="button button-secondary button-small" onClick={onOpenPickup}>Pickup confirmation <ArrowRight size={14} /></button></div>
       {claims.length ? <div className="claim-updates">{claims.map((claim) => {
         const item = data.items.find((entry) => entry.id === claim.itemId);
         if (!item) return null;
@@ -1284,8 +1454,8 @@ function TrackPage({ data, onCodeSubmit, onReport, onMatch, profileEmail, isDemo
           <article className="claim-update-card" key={claim.id}>
             <div className="claim-update-top"><span className="claim-update-icon"><PackageCheck size={18} /></span><div><small>CLAIM · {claim.id.toUpperCase()}</small><h3>{item.title}</h3></div><StatusPill status={statusLabel(claim.status)} /></div>
             {claim.status === "under_review" || claim.status === "flagged" ? <div className="claim-timeline"><span className="timeline-check"><Check size={12} /></span><span className="timeline-line" /><span className="timeline-current" /><span>Claim received</span><span>Coordinator review</span><small>Usually within one campus day</small></div> : null}
-            {claim.status === "approved" && claim.isClaimant !== false && <div className="pickup-panel"><div className="pickup-success"><CheckCircle2 size={18} /><span><b>Your claim is approved.</b><small>Coordinate a public handover with the campus desk.</small></span></div><div className="pickup-details"><div><small>PICKUP POINT</small><b>Student Union · Welcome Desk</b></div><div><small>ONE-TIME HANDOVER CODE</small><b className="handover-code">{claim.handoverCode}</b></div>{item.geo && <div><small>APPROVED ITEM PIN · PRIVATE</small><a className="location-link" href={`https://maps.google.com/?q=${item.geo.latitude},${item.geo.longitude}`} target="_blank" rel="noreferrer">Open exact map pin <ArrowUpRight size={13} /></a><small>One-time snapshot, not live tracking</small></div>}</div><form className="return-code-form" onSubmit={async (event) => { event.preventDefault(); const ok = await onCodeSubmit(claim.id, codes[claim.id] || ""); setMessages((current) => ({ ...current, [claim.id]: ok ? "Item marked as returned." : "That code doesn’t match. Please check and try again." })); }}><label className="field"><span>Confirm the return with your one-time code</span><input value={codes[claim.id] || ""} onChange={(event) => setCodes((current) => ({ ...current, [claim.id]: event.target.value }))} placeholder="Enter handover code" /></label><button className="button button-primary button-small">Confirm return</button></form></div>}
-            {claim.status === "approved" && claim.isClaimant === false && <div className="returned-banner"><CheckCircle2 size={17} /> Claim approved. The claimant can now coordinate pickup with the campus desk.</div>}
+            {claim.status === "approved" && claim.isClaimant !== false && <div className="pickup-panel"><div className="pickup-success"><CheckCircle2 size={18} /><span><b>Your claim is approved.</b><small>Coordinate a public handover with the campus desk.</small></span></div><div className="pickup-details"><div><small>PICKUP POINT</small><b>Student Union · Welcome Desk</b></div><div><small>ONE-TIME HANDOVER CODE</small><b className="handover-code">{isDemo && demoRole === "finder" ? "Hidden from Finder" : claim.handoverCode}</b></div>{item.geo && <div><small>APPROVED ITEM PIN · PRIVATE</small><a className="location-link" href={`https://maps.google.com/?q=${item.geo.latitude},${item.geo.longitude}`} target="_blank" rel="noreferrer">Open exact map pin <ArrowUpRight size={13} /></a><small>One-time snapshot, not live tracking</small></div>}</div><form className="return-code-form" onSubmit={async (event) => { event.preventDefault(); const ok = await onCodeSubmit(claim.id, codes[claim.id] || ""); setMessages((current) => ({ ...current, [claim.id]: ok ? "Item marked as returned." : "That code doesn’t match. Please check and try again." })); }}><label className="field"><span>Confirm the return with your one-time code</span><input value={codes[claim.id] || ""} onChange={(event) => setCodes((current) => ({ ...current, [claim.id]: event.target.value }))} placeholder="Enter handover code" /></label><button className="button button-primary button-small">Confirm return</button></form></div>}
+            {claim.status === "approved" && claim.isClaimant === false && <div className="returned-banner"><CheckCircle2 size={17} /> Claim approved. Ask the claimant for their one-time code on the Pickup page to confirm return.</div>}
             {claim.status === "returned" && <div className="returned-banner"><CheckCircle2 size={17} /> Returned successfully. Thank you for helping!</div>}
             {claim.status === "rejected" && <div className="review-banner">This claim wasn’t approved. If you think this is a mistake, contact the campus welcome desk.</div>}
             {message && <p className={message.startsWith("Item") ? "inline-success" : "inline-error"} role="status">{message}</p>}
@@ -1297,14 +1467,154 @@ function TrackPage({ data, onCodeSubmit, onReport, onMatch, profileEmail, isDemo
   );
 }
 
+function PickupPage({
+  data,
+  isDemo,
+  demoRole,
+  isCoordinator,
+  onCodeSubmit,
+  onBack,
+}: {
+  data: SavedData;
+  isDemo: boolean;
+  demoRole: DemoRole;
+  isCoordinator: boolean;
+  onCodeSubmit: (claimId: string, code: string) => Promise<boolean>;
+  onBack: () => void;
+}) {
+  const [codes, setCodes] = useState<Record<string, string>>({});
+  const [messages, setMessages] = useState<Record<string, string>>({});
+  const approved = data.claims.filter((claim) => claim.status === "approved");
+  const returned = data.claims.filter((claim) => claim.status === "returned");
+
+  return (
+    <section className="section page-section narrow-section">
+      <PageIntro
+        eyebrow="Safe handover & verification"
+        title="Pickup confirmation"
+        description="Once a claim is approved, the claimant receives a one-time handover code. The person returning the item enters that code here to mark the item Returned."
+        back={onBack}
+      />
+      <div className="pickup-guide-card">
+        <ShieldCheck size={18} />
+        <div>
+          <b>Safe campus pickup instructions</b>
+          <p>Meet at <b>Student Union · Welcome Desk</b> (or a staffed campus desk). Check a campus ID before handing over the item, then enter the claimant’s one-time handover code below.</p>
+          {isDemo && demoRole === "finder" && (
+            <small>Demo tip: Switch the role selector to <b>Student</b> or <b>Administrator</b> to read the generated handover code, then switch back to <b>Finder</b> to enter it.</small>
+          )}
+        </div>
+      </div>
+
+      <div className="track-section-heading claims-heading">
+        <div><h2>Ready for pickup</h2><p>Enter the one-time handover code to confirm the return.</p></div>
+      </div>
+      {approved.length ? (
+        <div className="claim-updates">
+          {approved.map((claim) => {
+            const item = data.items.find((entry) => entry.id === claim.itemId);
+            if (!item) return null;
+            const canSeeCode = isDemo ? demoRole !== "finder" : Boolean(claim.handoverCode && (claim.isClaimant || isCoordinator));
+            const message = messages[claim.id];
+            return (
+              <article className="claim-update-card" key={claim.id}>
+                <div className="claim-update-top">
+                  <span className="claim-update-icon"><PackageCheck size={18} /></span>
+                  <div><small>CLAIM · {claim.id.toUpperCase()} · {item.location}</small><h3>{item.title}</h3></div>
+                  <StatusPill status="Ready for pickup" />
+                </div>
+                <div className="pickup-panel">
+                  <div className="pickup-details">
+                    <div><small>PICKUP LOCATION</small><b>Student Union · Welcome Desk</b></div>
+                    <div>
+                      <small>ONE-TIME HANDOVER CODE</small>
+                      {canSeeCode && claim.handoverCode ? (
+                        <b className="handover-code">{claim.handoverCode}</b>
+                      ) : (
+                        <b>Ask claimant for their code</b>
+                      )}
+                    </div>
+                    {item.geo && (claim.isClaimant !== false || isCoordinator) && (
+                      <div>
+                        <small>APPROVED ITEM PIN · PRIVATE</small>
+                        <a className="location-link" href={`https://maps.google.com/?q=${item.geo.latitude},${item.geo.longitude}`} target="_blank" rel="noreferrer">Open exact map pin <ArrowUpRight size={13} /></a>
+                      </div>
+                    )}
+                  </div>
+                  <form
+                    className="return-code-form"
+                    onSubmit={async (event) => {
+                      event.preventDefault();
+                      const ok = await onCodeSubmit(claim.id, codes[claim.id] || "");
+                      setMessages((current) => ({
+                        ...current,
+                        [claim.id]: ok ? "Handover confirmed. Item marked as Returned." : "That code doesn’t match. Check the code and try again.",
+                      }));
+                    }}
+                  >
+                    <label className="field">
+                      <span>Enter claimant’s one-time handover code</span>
+                      <input
+                        value={codes[claim.id] || ""}
+                        onChange={(event) => setCodes((current) => ({ ...current, [claim.id]: event.target.value }))}
+                        placeholder="e.g. A1B2C3"
+                      />
+                    </label>
+                    <button className="button button-primary button-small">Confirm return</button>
+                  </form>
+                </div>
+                {message && <p className={message.startsWith("Handover") ? "inline-success" : "inline-error"} role="status">{message}</p>}
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <EmptyState title="No active pickups waiting" text="Approve a claim in the Admin dashboard first to generate a one-time handover code." />
+      )}
+
+      {returned.length > 0 && (
+        <>
+          <div className="track-section-heading claims-heading">
+            <div><h2>Completed returns</h2><p>Items safely reunited with their owners.</p></div>
+          </div>
+          <div className="claim-updates">
+            {returned.map((claim) => {
+              const item = data.items.find((entry) => entry.id === claim.itemId);
+              if (!item) return null;
+              return (
+                <article className="claim-update-card" key={claim.id}>
+                  <div className="claim-update-top">
+                    <span className="claim-update-icon"><CheckCircle2 size={18} /></span>
+                    <div><small>RETURNED · {claim.id.toUpperCase()}</small><h3>{item.title}</h3></div>
+                    <StatusPill status="Returned" />
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 function StatusPill({ status }: { status: string }) {
   const className = status === "Returned" ? "status-returned" : status === "Ready for pickup" ? "status-ready" : status === "Not approved" ? "status-muted" : status === "Claim under review" || status === "Needs a closer look" || status === "Needs review" ? "status-review" : "status-neutral";
   return <span className={`status-pill ${className}`}><span />{status}</span>;
 }
 
-function AdminReportRow({ item, onReview }: { item: CampusItem; onReview: (id: string, fields: { title: string; category: string; color: string; description: string }) => Promise<void> }) {
+function AdminReportRow({
+  item,
+  onReview,
+  onStatusChange,
+}: {
+  item: CampusItem;
+  onReview: (id: string, fields: { title: string; category: string; color: string; description: string }) => Promise<void>;
+  onStatusChange: (id: string, status: ItemStatus) => Promise<void>;
+}) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
   const [error, setError] = useState("");
   const [fields, setFields] = useState({
     title: item.title,
@@ -1325,6 +1635,18 @@ function AdminReportRow({ item, onReview }: { item: CampusItem; onReview: (id: s
       setError(errorMessage(reviewError));
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function changeStatus(nextStatus: ItemStatus) {
+    setError("");
+    setUpdatingStatus(true);
+    try {
+      await onStatusChange(item.id, nextStatus);
+    } catch (statusError) {
+      setError(errorMessage(statusError));
+    } finally {
+      setUpdatingStatus(false);
     }
   }
 
@@ -1355,17 +1677,32 @@ function AdminReportRow({ item, onReview }: { item: CampusItem; onReview: (id: s
         </div>}
       </div>
       {item.photo && <img className="admin-report-photo" src={item.photo} alt="Private coordinator view of the item photo" />}
-      <StatusPill status={item.status} />
+      <div className="admin-status-controls">
+        <StatusPill status={item.status} />
+        <label className="sr-only" htmlFor={`status-${item.id}`}>Update status for {item.title}</label>
+        <select
+          id={`status-${item.id}`}
+          className="admin-status-select"
+          value={item.status}
+          disabled={updatingStatus}
+          onChange={(event) => void changeStatus(event.target.value as ItemStatus)}
+        >
+          {(["Reported", "Needs review", "Possible match", "Claim under review", "Ready for pickup", "Returned"] as const).map((statusOption) => (
+            <option key={statusOption} value={statusOption}>{statusOption}</option>
+          ))}
+        </select>
+      </div>
     </article>
   );
 }
 
-function AdminPage({ data, onUpdate, onReviewReport, isDemo }: { data: SavedData; onUpdate: (id: string, status: ClaimStatus) => Promise<void>; onReviewReport: (id: string, fields: { title: string; category: string; color: string; description: string }) => Promise<void>; isDemo: boolean }) {
+function AdminPage({ data, onUpdate, onStatusChange, onReviewReport, onOpenPickup, isDemo }: { data: SavedData; onUpdate: (id: string, status: ClaimStatus) => Promise<void>; onStatusChange: (id: string, status: ItemStatus) => Promise<void>; onReviewReport: (id: string, fields: { title: string; category: string; color: string; description: string }) => Promise<void>; onOpenPickup: () => void; isDemo: boolean }) {
   const [tab, setTab] = useState<"claims" | "reports" | "matches">("claims");
   const [showToast, setShowToast] = useState("");
   const [actionError, setActionError] = useState("");
   const [savingClaim, setSavingClaim] = useState(false);
   const pending = data.claims.filter((claim) => claim.status === "under_review" || claim.status === "flagged");
+  const approvedCount = data.claims.filter((claim) => claim.status === "approved").length;
   const reports = data.items.filter((item) => item.type === "lost" || !item.sample);
   const matchReviews = (data.matches || [])
     .map((match) => ({
@@ -1392,11 +1729,11 @@ function AdminPage({ data, onUpdate, onReviewReport, isDemo }: { data: SavedData
   }
   return (
     <section className="section page-section admin-section">
-      <div className="admin-header-row"><PageIntro eyebrow="CampusFind · coordinator view" title="A thoughtful return starts here." description="Review reports, make the final call, and help belongings find their way home." /><span className="demo-chip admin-demo-chip"><span className="demo-pulse" /> {isDemo ? "DEMO ADMIN" : "AUTHORIZED COORDINATOR"}</span></div>
-      <div className="admin-stats"><div><span className="stat-icon stat-blue"><Search size={17} /></span><div><strong>{reports.length}</strong><small>Active reports</small></div><span className="stat-trend">{isDemo ? "in demo" : "workspace"}</span></div><div><span className="stat-icon stat-amber"><Clock3 size={17} /></span><div><strong>{pending.length}</strong><small>Claims to review</small></div><span className="stat-trend">needs attention</span></div><div><span className="stat-icon stat-green"><CheckCircle2 size={17} /></span><div><strong>{data.claims.filter((claim) => claim.status === "returned").length}</strong><small>Items returned</small></div><span className="stat-trend">{isDemo ? "this term" : "in workspace"}</span></div></div>
+      <div className="admin-header-row"><PageIntro eyebrow="CampusFind · administrator dashboard" title="A thoughtful return starts here." description="Review matches and claims, flag suspicious requests, update statuses, and approve pickups." /><span className="demo-chip admin-demo-chip"><span className="demo-pulse" /> {isDemo ? "DEMO ADMIN" : "AUTHORIZED COORDINATOR"}</span></div>
+      <div className="admin-stats"><div><span className="stat-icon stat-blue"><Search size={17} /></span><div><strong>{reports.length}</strong><small>Active reports</small></div><span className="stat-trend">{isDemo ? "in demo" : "workspace"}</span></div><div><span className="stat-icon stat-amber"><Clock3 size={17} /></span><div><strong>{pending.length}</strong><small>Claims to review</small></div><span className="stat-trend">needs attention</span></div><div><span className="stat-icon stat-green"><CheckCircle2 size={17} /></span><div><strong>{data.claims.filter((claim) => claim.status === "returned").length}</strong><small>Items returned</small></div><span className="stat-trend">{approvedCount ? `${approvedCount} ready for pickup` : isDemo ? "this term" : "in workspace"}</span></div></div>
       <div className="admin-workspace">
         <div className="admin-main">
-          <div className="admin-tabs"><button className={tab === "claims" ? "admin-tab active" : "admin-tab"} onClick={() => setTab("claims")}>Claims needing review <span>{pending.length}</span></button><button className={tab === "matches" ? "admin-tab active" : "admin-tab"} onClick={() => setTab("matches")}>AI matches <span>{matchReviews.length}</span></button><button className={tab === "reports" ? "admin-tab active" : "admin-tab"} onClick={() => setTab("reports")}>Item reports <span>{reports.length}</span></button></div>
+          <div className="admin-tabs"><button className={tab === "claims" ? "admin-tab active" : "admin-tab"} onClick={() => setTab("claims")}>Claims needing review <span>{pending.length}</span></button><button className={tab === "matches" ? "admin-tab active" : "admin-tab"} onClick={() => setTab("matches")}>Matches <span>{matchReviews.length}</span></button><button className={tab === "reports" ? "admin-tab active" : "admin-tab"} onClick={() => setTab("reports")}>Item reports <span>{reports.length}</span></button></div>
           {showToast && <div className="inline-success" role="status"><CheckCircle2 size={16} />{showToast}<button onClick={() => setShowToast("")} aria-label="Dismiss"><X size={14} /></button></div>}
           {actionError && <div className="form-error" role="alert">{actionError}</div>}
           {tab === "claims" ? (
@@ -1410,13 +1747,13 @@ function AdminPage({ data, onUpdate, onReviewReport, isDemo }: { data: SavedData
                   <div className="claim-compare"><div><small>CLAIMANT</small><b>{claim.claimant}</b><span>{claim.email}</span></div><ArrowRight size={16} /><div><small>LOST REPORT</small><b>{lost.title}</b><span>{lost.location} · {formatDate(lost.date)}</span></div></div>
                   <div className="private-review"><ShieldCheck size={16} /><div><small>PRIVATE OWNERSHIP CHECK · COORDINATOR ONLY</small><p><b>Claim detail:</b> “{claim.answer}”</p>{lost.privateClue && <p><b>Owner’s private clue:</b> “{lost.privateClue}”</p>}{lost.marks && <p><b>Lost-item marks:</b> “{lost.marks}”</p>}{found.marks && <p><b>Found-item marks:</b> “{found.marks}”</p>}{found.geo && <p><b>Found pin:</b> {found.geo.latitude}, {found.geo.longitude} (±{found.geo.accuracyMeters} m)</p>}<span>Compare discreetly. These details are never public.</span></div></div>
                   {(lost.photo || found.photo) && <div className="coordinator-photos"><small>COORDINATOR-ONLY PHOTO REFERENCES · NOT ANALYZED</small><div>{lost.photo && <figure><img src={lost.photo} alt="Photo uploaded with the lost report" /><figcaption>Lost report</figcaption></figure>}{found.photo && <figure><img src={found.photo} alt="Photo uploaded with the found report" /><figcaption>Found report</figcaption></figure>}</div></div>}
-                  <div className="ai-review"><span className="ai-spark"><Sparkles size={15} /></span><div><b>{isDemo ? "Matching assistant suggestion" : "AI matching context"} <span className="demo-chip">{isDemo ? "SIMULATED" : "GEMINI"}</span></b><p>{isDemo ? `${matchScore(lost, found).score}% detail overlap — ${matchScore(lost, found).reasons.join(", ")}. This is a suggestion only; please review the claim details.` : "Gemini suggestions are shown to the reporter before a claim and are not stored as verified evidence. Independently review private ownership details before deciding."}</p></div></div>
-                  <div className="admin-actions"><div className="admin-action-buttons"><button className="button button-quiet button-small" disabled={savingClaim} onClick={() => void review(claim.id, "flagged", "Claim flagged for a closer coordinator review.")}>Flag for review</button><button className="button button-reject button-small" disabled={savingClaim} onClick={() => void review(claim.id, "rejected", "Claim declined. The item is available for other claims.")}>Decline</button><button className="button button-primary button-small" disabled={savingClaim} onClick={() => void review(claim.id, "approved", "Claim approved. A one-time pickup code is ready for the claimant.")}>Approve claim <Check size={14} /></button></div></div>
+                  <div className="ai-review"><span className="ai-spark"><Sparkles size={15} /></span><div><b>{isDemo ? "Matching assistant suggestion" : "AI matching context"} <span className="demo-chip">{isDemo ? "SIMULATED" : "GEMINI"}</span></b><p>{isDemo ? `${matchScore(lost, found).score}% detail overlap — ${matchScore(lost, found).reasons.join(", ")}. This is an estimate only; please review the claim details.` : "Gemini suggestions are shown to the reporter before a claim and are not stored as verified evidence. Independently review private ownership details before deciding."}</p></div></div>
+                  <div className="admin-actions"><button className="admin-detail-button" onClick={onOpenPickup}>Pickup codes <ArrowUpRight size={14} /></button><div className="admin-action-buttons"><button className="button button-quiet button-small" disabled={savingClaim} onClick={() => void review(claim.id, "flagged", "Claim flagged as suspicious or disputed for closer review.")}>Flag suspicious</button><button className="button button-reject button-small" disabled={savingClaim} onClick={() => void review(claim.id, "rejected", "Claim rejected. The item is available for other claims.")}>Reject</button><button className="button button-primary button-small" disabled={savingClaim} onClick={() => void review(claim.id, "approved", "Claim approved. A one-time handover code is ready on the Pickup page.")}>Approve claim <Check size={14} /></button></div></div>
                 </article>
               );
-            })}</div> : <EmptyState title="All caught up" text="There are no claims waiting for review. New claims will appear here." />
+            })}</div> : <EmptyState title="All caught up" text="There are no claims waiting for review. Check Pickup codes to complete approved handovers." action="Open Pickup confirmation" onClick={onOpenPickup} />
           ) : tab === "reports" ? (
-            <div className="admin-report-list">{reports.map((item) => <AdminReportRow key={item.id} item={item} onReview={onReviewReport} />)}</div>
+            <div className="admin-report-list">{reports.map((item) => <AdminReportRow key={item.id} item={item} onReview={onReviewReport} onStatusChange={onStatusChange} />)}</div>
           ) : (
             matchReviews.length ? <div className="admin-claim-list">{matchReviews.map(({ match, lost, found }) => (
               <article className="admin-claim-card" key={match.id || `${lost.id}-${found.id}`}>

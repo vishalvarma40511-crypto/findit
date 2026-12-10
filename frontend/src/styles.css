@@ -727,3 +727,33 @@ h1, h2, h3 { font-family: "Aptos Display", "Segoe UI", sans-serif; color: var(--
   .hub-map-key-row, .picker-search-row { flex-direction: column; }
   .hub-map-canvas { height: 250px; }
 }
+
+.auth-demo-button { width: 100%; margin-top: 12px; }
+.demo-role-bar { border-bottom: 1px solid #d9e6ee; background: var(--blue-soft); }
+.demo-role-wrap { width: min(1190px, calc(100% - 64px)); min-height: 48px; margin: 0 auto; padding: 7px 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.demo-role-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.demo-role-label { color: var(--navy); font-size: 10px; font-weight: 700; }
+.demo-role-pills { display: inline-flex; padding: 3px; border: 1px solid #d0dfea; border-radius: 9px; background: white; gap: 3px; }
+.demo-role-pill { padding: 5px 10px; border: 0; border-radius: 7px; color: var(--slate); background: transparent; font-size: 10px; font-weight: 700; transition: background .15s ease, color .15s ease; }
+.demo-role-pill:hover { color: var(--navy); background: #f2f7fb; }
+.demo-role-pill.active { color: white; background: var(--teal); }
+.demo-role-actions { display: flex; align-items: center; gap: 10px; }
+.demo-role-action { padding: 5px 10px; border: 1px solid #cfdce6; border-radius: 7px; color: var(--navy); background: white; font-size: 10px; font-weight: 700; }
+.demo-role-action.primary { border-color: var(--teal); color: var(--teal); }
+.match-explanation { margin: 7px 0 2px; color: var(--navy); font-size: 10px; line-height: 1.5; }
+.claim-extra-field { margin-top: 13px; }
+.activity-match-actions { display: flex; flex-wrap: wrap; gap: 8px; flex: none; }
+.pickup-guide-card { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 20px; padding: 15px 17px; border: 1px solid #cfe0ec; border-radius: 11px; background: var(--blue-soft); color: var(--navy); }
+.pickup-guide-card svg { flex: none; margin-top: 2px; color: var(--teal); }
+.pickup-guide-card b { display: block; margin-bottom: 4px; font-size: 12px; }
+.pickup-guide-card p { margin: 0; color: #475d73; font-size: 11px; line-height: 1.55; }
+.pickup-guide-card small { display: block; margin-top: 6px; color: var(--teal); font-size: 10px; font-weight: 600; }
+.admin-status-controls { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
+.admin-status-select { min-height: 28px; padding: 4px 8px; border: 1px solid #dce5eb; border-radius: 7px; color: var(--navy); background: white; font-size: 9px; font-weight: 600; }
+
+@media (max-width: 680px) {
+  .demo-role-wrap { width: calc(100% - 36px); }
+  .activity-match { flex-direction: column; align-items: flex-start; }
+  .admin-report-row { flex-wrap: wrap; }
+  .admin-status-controls { width: 100%; flex-direction: row; justify-content: space-between; align-items: center; }
+}

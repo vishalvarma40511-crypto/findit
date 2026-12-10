@@ -35,3 +35,7 @@ exports.reviewClaim = onCall(async (request) =>
 exports.confirmReturn = onCall(async (request) =>
   handlers.confirmReturn({ auth: request.auth, data: request.data }),
 );
+
+exports.updateItemStatus = onCall(async (request) =>
+  handlers.updateItemStatus({ auth: request.auth, data: request.data }),
+);

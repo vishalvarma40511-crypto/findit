@@ -10,7 +10,12 @@ npm.cmd install
 npm.cmd run dev
 ```
 
-The local demo stores data in browser local storage and uses sample listings plus a deterministic text matcher. It does not provide live OAuth or photo AI; found reports in demo mode ask for details manually.
+The local demo stores data in browser local storage, includes a **Student / Finder / Administrator** role switcher (accessible immediately when `frontend/.env.local` is omitted, or via **Try interactive Demo Mode** on the login screen), and uses sample listings plus a deterministic text matcher. It does not require external API keys; found reports in demo mode ask for details manually.
+
+## Vercel + Render + Google Maps setup
+
+- **Frontend (Vercel)**: Deploy `frontend/` with `npm run build` (`dist/`), and set `VITE_FIREBASE_*` plus optional `VITE_BACKEND_URL` (pointing to your Render service) and `VITE_GOOGLE_MAPS_API_KEY` (for the Find Hub approximate-zone map and report location picker).
+- **Backend (Render)**: Deploy `backend/` (`npm install`, `npm start` → `node functions/server.js`) with `GEMINI_API_KEY` (and optional `FIREBASE_SERVICE_ACCOUNT` for Firestore/Storage persistence, or `local-store` fallback when omitted).
 
 ## Firebase setup
 

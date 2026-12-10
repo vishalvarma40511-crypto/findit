@@ -14,16 +14,18 @@ import {
 export function AuthGate({
   user,
   onVerified,
+  onEnterDemo,
 }: {
   user: User | null;
   onVerified: () => void;
+  onEnterDemo?: () => void;
 }) {
   if (user?.emailVerified) return null;
-  if (user) return <VerificationPage user={user} onVerified={onVerified} />;
-  return <SignInPage />;
+  if (user) return <VerificationPage user={user} onVerified={onVerified} onEnterDemo={onEnterDemo} />;
+  return <SignInPage onEnterDemo={onEnterDemo} />;
 }
 
-function SignInPage() {
+function SignInPage({ onEnterDemo }: { onEnterDemo?: () => void }) {
   const [mode, setMode] = useState<"sign-in" | "register">("sign-in");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -33,14 +35,15 @@ function SignInPage() {
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 8) {
+    const trimmedEmail = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail) || password.length < 8) {
       setError("Enter a valid email address and a password with at least 8 characters.");
       return;
     }
     setLoading(true);
     try {
-      if (mode === "register") await createAccount(email.trim(), password);
-      else await signIn(email.trim(), password);
+      if (mode === "register") await createAccount(trimmedEmail, password);
+      else await signIn(trimmedEmail, password);
     } catch (submitError) {
       setError(errorMessage(submitError));
     } finally {
@@ -82,13 +85,18 @@ function SignInPage() {
           {mode === "register" ? "Already have an account? Sign in" : "New to CampusFind? Create an account"}
         </button>
         <div className="auth-privacy"><ShieldCheck size={16} />Private ownership details are only shared with you and authorized coordinators.</div>
-        <small className="auth-demo-note">Firebase is enabled for shared accounts and reports. Demo-only data is not used in this mode.</small>
+        {onEnterDemo && (
+          <button type="button" className="button button-secondary auth-demo-button" onClick={onEnterDemo}>
+            Try interactive Demo Mode (no account needed)
+          </button>
+        )}
+        <small className="auth-demo-note">Firebase is enabled for shared accounts and reports. Demo Mode stays local in your browser.</small>
       </section>
     </main>
   );
 }
 
-function VerificationPage({ user, onVerified }: { user: User; onVerified: () => void }) {
+function VerificationPage({ user, onVerified, onEnterDemo }: { user: User; onVerified: () => void; onEnterDemo?: () => void }) {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -133,6 +141,11 @@ function VerificationPage({ user, onVerified }: { user: User; onVerified: () => 
         <button className="button button-primary auth-submit" onClick={checkVerification} disabled={loading}>{loading ? "Checking…" : "I’ve verified my email"}</button>
         <button className="auth-mode-toggle" onClick={resend}>Resend verification email</button>
         <button className="auth-mode-toggle" onClick={() => void signOutUser()}>Sign out</button>
+        {onEnterDemo && (
+          <button type="button" className="button button-secondary auth-demo-button" onClick={onEnterDemo}>
+            Try interactive Demo Mode (no account needed)
+          </button>
+        )}
       </section>
     </main>
   );

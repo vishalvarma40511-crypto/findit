@@ -554,8 +554,9 @@ async function getWorkspace({ auth: rawAuth }) {
       email: detail.email || (isClaimant ? auth.token.email || "" : ""),
       answer: coordinator ? detail.answer || "" : "",
       status: claim.status,
-      handoverCode: isClaimant && claim.status === "approved" ? detail.handoverCode : undefined,
+      handoverCode: (isClaimant || coordinator) && claim.status === "approved" ? detail.handoverCode : undefined,
       isClaimant,
+      isFinder: claim.foundOwnerUid === uid,
       createdAt: claim.createdAt || "Recently",
     });
   }
@@ -798,13 +799,20 @@ async function confirmReturn({ auth: rawAuth, data }) {
       transaction.get(claimRef),
       transaction.get(detailRef),
     ]);
-    if (!claimSnapshot.exists || claimSnapshot.data().claimantUid !== auth.uid || claimSnapshot.data().status !== "approved") {
+    const claimData = claimSnapshot.exists ? claimSnapshot.data() : null;
+    const canConfirm = Boolean(
+      claimData &&
+      (claimData.claimantUid === auth.uid ||
+        claimData.foundOwnerUid === auth.uid ||
+        isCoordinatorUser(auth)),
+    );
+    if (!claimData || !canConfirm || claimData.status !== "approved") {
       throw new HttpsError("permission-denied", "This approved handover is not available to your account.");
     }
     if (!detailSnapshot.exists || detailSnapshot.data().handoverCode !== code) {
       throw new HttpsError("invalid-argument", "That handover code does not match.");
     }
-    const claim = claimSnapshot.data();
+    const claim = claimData;
     transaction.update(claimRef, { status: "returned", updatedAt: new Date().toISOString() });
     transaction.update(detailRef, { handoverCode: "" });
     transaction.update(db.collection("foundItems").doc(claim.itemId), { status: "Returned" });
@@ -812,6 +820,40 @@ async function confirmReturn({ auth: rawAuth, data }) {
     transaction.update(db.collection("privateItems").doc(claim.lostReportId), { status: "Returned" });
   });
   return { status: "returned" };
+}
+
+async function updateItemStatus({ auth: rawAuth, data }) {
+  const auth = requireUser(rawAuth);
+  requireCoordinator(auth);
+  const itemId = text(data?.itemId, "Item report", 140);
+  const status = data?.status;
+  const allowedStatuses = [
+    "Reported",
+    "Needs review",
+    "Possible match",
+    "Claim under review",
+    "Ready for pickup",
+    "Returned",
+  ];
+  if (!allowedStatuses.includes(status)) {
+    throw new HttpsError("invalid-argument", "Choose a valid item status.");
+  }
+  const privateRef = db.collection("privateItems").doc(itemId);
+  const publicRef = db.collection("foundItems").doc(itemId);
+  await db.runTransaction(async (transaction) => {
+    const [privateSnap, publicSnap] = await Promise.all([
+      transaction.get(privateRef),
+      transaction.get(publicRef),
+    ]);
+    if (!privateSnap.exists) {
+      throw new HttpsError("not-found", "Item report not found.");
+    }
+    transaction.update(privateRef, { status, updatedAt: new Date().toISOString() });
+    if (publicSnap.exists) {
+      transaction.update(publicRef, { status });
+    }
+  });
+  return { status };
 }
 
 module.exports = {
@@ -828,5 +870,6 @@ module.exports = {
     createClaim,
     reviewClaim,
     confirmReturn,
+    updateItemStatus,
   },
 };
